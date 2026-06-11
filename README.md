@@ -73,7 +73,7 @@ There is **no build pipeline** — JSX is compiled in the browser by Babel Stand
 
 ```bash
 git clone <your-repo-url>
-cd uat-prod-merge
+cd repo
 npm install
 
 # start the server
