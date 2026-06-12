@@ -62,30 +62,31 @@ function StatBar({ add, del, max = 5 }) {
   return <span className="stat-bar">{blocks}</span>;
 }
 
-// Convert unified diff lines → split pairs for side-by-side view
+// Convert unified diff lines → side-by-side rows. Each deletion and addition
+// gets its own row so removed lines always appear on the left in red — never
+// folded into a misleading "mod" pair with an unrelated addition below.
 function toSplitLines(lines) {
   const result = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
+  for (const line of lines) {
     if (line.type === 'hunk') {
       result.push({ type: 'hunk', text: line.a, ctx: line.ctx });
-      i++; continue;
-    }
-    if (line.type === 'ctx') {
-      result.push({ type: 'ctx', left: { ln: line.la, code: line.code }, right: { ln: line.lb, code: line.code } });
-      i++; continue;
-    }
-    const dels = [], adds = [];
-    while (i < lines.length && lines[i].type === 'del') { dels.push(lines[i]); i++; }
-    while (i < lines.length && lines[i].type === 'add') { adds.push(lines[i]); i++; }
-    const maxLen = Math.max(dels.length, adds.length);
-    for (let j = 0; j < maxLen; j++) {
-      const d = dels[j], a = adds[j];
+    } else if (line.type === 'ctx') {
       result.push({
-        type: d && a ? 'mod' : d ? 'del' : 'add',
-        left:  d ? { ln: d.la, code: d.code } : { ln: '', code: '' },
-        right: a ? { ln: a.lb, code: a.code } : { ln: '', code: '' },
+        type: 'ctx',
+        left:  { ln: line.la, code: line.code },
+        right: { ln: line.lb, code: line.code },
+      });
+    } else if (line.type === 'del') {
+      result.push({
+        type: 'del',
+        left:  { ln: line.la, code: line.code },
+        right: { ln: '', code: '' },
+      });
+    } else if (line.type === 'add') {
+      result.push({
+        type: 'add',
+        left:  { ln: '', code: '' },
+        right: { ln: line.lb, code: line.code },
       });
     }
   }
@@ -233,12 +234,21 @@ function CommitBadge({ commit }) {
             <span>·</span>
             <span style={{ fontFamily: "var(--font-mono)", color: "var(--blue)" }}>{commit.shortId}</span>
           </div>
-          <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 2 }}>
-            Last commit on <span className="mono" style={{ color: "var(--ink-2)" }}>{commit.branch}</span> touching this file
+          <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 6 }}>
+            Last edit on <span className="mono" style={{ color: "var(--ink-2)" }}>{commit.branch}</span> that changed this file's content
+            {fullDate && <> — <span style={{ color: "var(--ink-2)" }}>{fullDate}</span></>}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--blue)" }}>
-            <Icon.ExternalLink size={10} />
-            Click to verify on Azure DevOps
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11 }}>
+            <a href={commit.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
+              style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--blue)", textDecoration: "none" }}>
+              <Icon.ExternalLink size={10} /> Open this commit
+            </a>
+            {commit.historyUrl && (
+              <a href={commit.historyUrl} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
+                style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--blue)", textDecoration: "none" }}>
+                <Icon.ExternalLink size={10} /> View full file history on Azure DevOps
+              </a>
+            )}
           </div>
         </div>
       )}
@@ -346,93 +356,67 @@ function SplitDiffPane({ file, diffLines, diffLoading, commit, source, target })
 
         {!diffLoading && splitLines.length > 0 && (
           <div style={{ flex: 1, overflow: 'auto' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 32px 1fr', minWidth: 0 }}>
+            <div style={{ minWidth: 0 }}>
               {splitLines.map((row, i) => {
                 if (row.type === 'hunk') {
                   return (
-                    <React.Fragment key={i}>
-                      <div style={{
-                        padding: '4px 12px', background: 'var(--surface-3)',
-                        fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)',
-                        borderBottom: '1px solid var(--hairline)',
-                        gridColumn: '1 / -1',
-                      }}>
-                        {row.text} {row.ctx && <span style={{ color: 'var(--ink-2)' }}>{row.ctx}</span>}
-                      </div>
-                    </React.Fragment>
+                    <div key={i} className="diff-hunk" style={{ borderBottom: '1px solid var(--hairline)' }}>
+                      <span className="range">{row.text}</span>
+                      {row.ctx && <span className="ctx"> {row.ctx}</span>}
+                    </div>
                   );
                 }
 
-                const isChange = row.type === 'mod' || row.type === 'add' || row.type === 'del';
-                const leftBg = row.type === 'del' ? 'rgba(248,81,73,0.10)' : row.type === 'mod' ? 'rgba(248,81,73,0.08)' : 'transparent';
-                const rightBg = row.type === 'add' ? 'rgba(63,185,80,0.10)' : row.type === 'mod' ? 'rgba(63,185,80,0.08)' : 'transparent';
+                const isDel = row.type === 'del';
+                const isAdd = row.type === 'add';
+                const isChange = isDel || isAdd;
 
                 return (
-                  <React.Fragment key={i}>
-                    {/* Left side (target / PRODUCTION) */}
-                    <div style={{
-                      display: 'flex', alignItems: 'stretch',
-                      background: leftBg,
-                      borderBottom: '1px solid var(--hairline)',
-                      minHeight: 22,
-                      fontFamily: 'var(--font-mono)', fontSize: 12,
-                    }}>
-                      <span style={{
-                        width: 42, flexShrink: 0, textAlign: 'right', padding: '2px 8px 2px 4px',
-                        color: 'var(--muted-2)', fontSize: 11, userSelect: 'none',
-                        borderRight: '1px solid var(--hairline)',
-                      }}>{row.left?.ln ?? ''}</span>
-                      <span style={{
-                        width: 16, flexShrink: 0, textAlign: 'center', padding: '2px 0',
-                        color: row.type === 'del' || row.type === 'mod' ? 'var(--red)' : 'transparent',
-                        fontWeight: 600, userSelect: 'none',
-                      }}>{(row.type === 'del' || row.type === 'mod') ? '−' : ' '}</span>
-                      <span style={{ padding: '2px 8px', whiteSpace: 'pre', overflow: 'hidden' }}>
+                  <div
+                    key={i}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 32px 1fr',
+                      minWidth: 0,
+                    }}
+                  >
+                    {/* Left — PRODUCTION (deletions shown here) */}
+                    <div
+                      className={isDel ? 'split-diff-line del' : 'split-diff-line'}
+                      style={{ borderBottom: '1px solid var(--hairline)', minHeight: 22 }}
+                    >
+                      <span className="split-ln">{row.left?.ln ?? ''}</span>
+                      <span className="split-marker">{isDel ? '−' : ' '}</span>
+                      <span className="split-code">
                         <CodeLine code={row.left?.code || ''} />
                       </span>
                     </div>
 
-                    {/* Arrow gutter */}
+                    {/* Gutter */}
                     <div style={{
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                       background: isChange ? 'var(--surface-3)' : 'var(--surface)',
                       borderBottom: '1px solid var(--hairline)',
                       borderLeft: '1px solid var(--hairline)',
                       borderRight: '1px solid var(--hairline)',
+                      fontSize: 12, fontWeight: 700,
+                      color: isDel ? 'var(--red)' : isAdd ? 'var(--green)' : 'transparent',
                     }}>
-                      {isChange && (
-                        <span style={{
-                          fontSize: 12, fontWeight: 700,
-                          color: row.type === 'add' ? 'var(--green)' : row.type === 'del' ? 'var(--red)' : 'var(--blue)',
-                        }}>
-                          {row.type === 'del' ? '✕' : '→'}
-                        </span>
-                      )}
+                      {isDel ? '✕' : isAdd ? '→' : ''}
                     </div>
 
-                    {/* Right side (source / UAT) */}
-                    <div style={{
-                      display: 'flex', alignItems: 'stretch',
-                      background: rightBg,
-                      borderBottom: '1px solid var(--hairline)',
-                      minHeight: 22,
-                      fontFamily: 'var(--font-mono)', fontSize: 12,
-                    }}>
-                      <span style={{
-                        width: 42, flexShrink: 0, textAlign: 'right', padding: '2px 8px 2px 4px',
-                        color: 'var(--muted-2)', fontSize: 11, userSelect: 'none',
-                        borderRight: '1px solid var(--hairline)',
-                      }}>{row.right?.ln ?? ''}</span>
-                      <span style={{
-                        width: 16, flexShrink: 0, textAlign: 'center', padding: '2px 0',
-                        color: row.type === 'add' || row.type === 'mod' ? 'var(--green)' : 'transparent',
-                        fontWeight: 600, userSelect: 'none',
-                      }}>{(row.type === 'add' || row.type === 'mod') ? '+' : ' '}</span>
-                      <span style={{ padding: '2px 8px', whiteSpace: 'pre', overflow: 'hidden' }}>
+                    {/* Right — UAT (additions shown here) */}
+                    <div
+                      className={isAdd ? 'split-diff-line add' : 'split-diff-line'}
+                      style={{ borderBottom: '1px solid var(--hairline)', minHeight: 22 }}
+                    >
+                      <span className="split-ln">{row.right?.ln ?? ''}</span>
+                      <span className="split-marker">{isAdd ? '+' : ' '}</span>
+                      <span className="split-code">
                         <CodeLine code={row.right?.code || ''} />
                       </span>
                     </div>
-                  </React.Fragment>
+                  </div>
                 );
               })}
             </div>
@@ -460,12 +444,18 @@ function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, so
   }, [files]);
 
   useDiffEffect(() => {
+    setFileDiffCache({});
+    setCurrentDiffLines([]);
+  }, [source, target]);
+
+  useDiffEffect(() => {
     if (!selectedId) return;
     const file = files.find(f => f.id === selectedId);
     if (!file) return;
 
-    if (fileDiffCache[selectedId]) {
-      setCurrentDiffLines(fileDiffCache[selectedId].lines);
+    const cacheKey = `${selectedId}:${source}:${target}`;
+    if (fileDiffCache[cacheKey]) {
+      setCurrentDiffLines(fileDiffCache[cacheKey].lines);
       return;
     }
 
@@ -475,14 +465,14 @@ function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, so
       .then(data => {
         const lines = data.diffLines || [];
         setCurrentDiffLines(lines);
-        setFileDiffCache(prev => ({ ...prev, [selectedId]: { lines, add: data.add || 0, del: data.del || 0, commit: data.commit || null } }));
+        setFileDiffCache(prev => ({ ...prev, [cacheKey]: { lines, add: data.add || 0, del: data.del || 0, commit: data.commit || null } }));
       })
       .catch(() => setCurrentDiffLines([]))
       .finally(() => setFileDiffLoading(false));
   }, [selectedId, source, target]);
 
   const selectedFile = files.find(f => f.id === selectedId);
-  const selectedStats = fileDiffCache[selectedId];
+  const selectedStats = fileDiffCache[`${selectedId}:${source}:${target}`];
   const displayFile = selectedFile
     ? { ...selectedFile, add: selectedStats?.add ?? selectedFile.add, del: selectedStats?.del ?? selectedFile.del }
     : selectedFile;

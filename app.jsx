@@ -115,16 +115,35 @@ function App() {
   const [step, setStep]               = useState("branches");
 
   // Branch screen
-  const [branches, setBranches]       = useState([]);
+  const [sourceBranches, setSourceBranches] = useState([]);
+  const [targetBranches, setTargetBranches] = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [source, setSource]           = useState("");
   const [target, setTarget]           = useState("");
-  const [workingBranch, setWorkingBranch] = useState(
-    `merge/source-to-target-${new Date().toISOString().slice(0, 10)}`
-  );
+  const [workingBranch, setWorkingBranch] = useState("");
+  const [workingBranchEdited, setWorkingBranchEdited] = useState(false);
+
+  // Build a git-safe working branch name from the actual branch names, e.g.
+  // "merge/development_UAT-to-PRODUCTION-2026-06-11".
+  const sanitizeRef = (s) => (s || "").replace(/[\/\s~^:?*\[\]\\]+/g, "-").replace(/^-+|-+$/g, "");
+  const makeWorkingBranch = (src, tgt) => `merge/${sanitizeRef(src)}-to-${sanitizeRef(tgt)}-${today}`;
+
+  // Keep the working branch in sync with the chosen branches until the user
+  // manually edits it.
+  useEffect(() => {
+    if (!workingBranchEdited && source && target) {
+      setWorkingBranch(makeWorkingBranch(source, target));
+    }
+  }, [source, target, workingBranchEdited]);
+
+  const onWorkingBranchChange = useCallback((v) => {
+    setWorkingBranchEdited(true);
+    setWorkingBranch(v);
+  }, []);
 
   // Folder screen
   const [tree, setTree]               = useState(null);
+  const [treeBranch, setTreeBranch]   = useState(null); // which branch the tree was loaded for
   const [treeLoading, setTreeLoading] = useState(false);
   const [selectedFolders, setSelectedFolders] = useState([]);
 
@@ -138,6 +157,7 @@ function App() {
   const [selectedReviewers, setSelectedReviewers] = useState(() => new Set());
   const [prTitle, setPRTitle]         = useState(`[Selective Merge] ${today}`);
   const [prDesc, setPRDesc]           = useState(() => buildDescription([]));
+  const [backupEnabled, setBackupEnabled] = useState(true);
   const [prResult, setPrResult]       = useState(null);
 
   const showToast = useCallback((message, type = "error", ms = 4000) => {
@@ -160,8 +180,14 @@ function App() {
   // ── Data fetchers (real API) ──────────────────────────────────
   const loadBranches = useCallback(() => {
     setBranchesLoading(true);
-    api("GET", "/api/branches")
-      .then(data => setBranches(data.branches || []))
+    Promise.all([
+      api("GET", "/api/branches?side=source"),
+      api("GET", "/api/branches?side=target"),
+    ])
+      .then(([src, tgt]) => {
+        setSourceBranches(src.branches || []);
+        setTargetBranches(tgt.branches || []);
+      })
       .catch(err => showToast(err.message || "Failed to load branches"))
       .finally(() => setBranchesLoading(false));
   }, [showToast]);
@@ -169,8 +195,8 @@ function App() {
   const loadTree = useCallback((branch) => {
     setTreeLoading(true);
     setTree(null);
-    api("GET", `/api/tree?branch=${encodeURIComponent(branch)}`)
-      .then(data => setTree(data.tree))
+    api("GET", `/api/tree?branch=${encodeURIComponent(branch)}&side=source`)
+      .then(data => { setTree(data.tree); setTreeBranch(branch); })
       .catch(err => showToast(err.message || "Failed to load folder tree"))
       .finally(() => setTreeLoading(false));
   }, [showToast]);
@@ -206,8 +232,14 @@ function App() {
   const goToFolders = useCallback(() => {
     setStep("folders");
     setPRTitle(`[Selective Merge] ${source} → ${target} — ${today}`);
-    if (!tree) loadTree(source);
-  }, [source, target, tree]);
+    // Reload the tree whenever the source branch differs from the one the
+    // current tree was loaded for — otherwise we'd show a stale tree (and
+    // carry over folder selections that no longer exist on the new branch).
+    if (!tree || treeBranch !== source) {
+      setSelectedFolders([]);
+      loadTree(source);
+    }
+  }, [source, target, tree, treeBranch, loadTree, today]);
 
   const goToDiff = useCallback(() => {
     setStep("diff");
@@ -230,8 +262,9 @@ function App() {
     return api("POST", "/api/create-pr", {
       source, target, workingBranch,
       files, prTitle, prDesc, reviewers: revs,
+      backup: backupEnabled,
     });
-  }, [source, target, workingBranch, changedFiles, included, prTitle, prDesc, reviewers, selectedReviewers]);
+  }, [source, target, workingBranch, changedFiles, included, prTitle, prDesc, reviewers, selectedReviewers, backupEnabled]);
 
   const completedSteps = useMemo(() => {
     const all = ["branches", "folders", "diff", "pr", "success"];
@@ -242,6 +275,9 @@ function App() {
   const startAnother = () => {
     setStep("branches");
     setTree(null);
+    setTreeBranch(null);
+    setSelectedFolders([]);
+    setWorkingBranchEdited(false);
     setChangedFiles([]);
     setIncluded(new Set());
     setPrResult(null);
@@ -309,12 +345,15 @@ function App() {
       <div className="main">
         {step === "branches" && (
           <BranchSetupScreen
+            sourceBranches={sourceBranches}
+            targetBranches={targetBranches}
+            branchesLoading={branchesLoading}
             source={source} target={target}
             setSource={setSource} setTarget={setTarget}
-            workingBranch={workingBranch} setWorkingBranch={setWorkingBranch}
-            branches={branches} branchesLoading={branchesLoading}
+            workingBranch={workingBranch} setWorkingBranch={onWorkingBranchChange}
             onRefresh={loadBranches}
             onContinue={goToFolders}
+            settings={settings}
           />
         )}
         {step === "folders" && (
@@ -345,6 +384,7 @@ function App() {
             selectedReviewers={selectedReviewers} setSelectedReviewers={setSelectedReviewers}
             prTitle={prTitle} setPRTitle={setPRTitle}
             prDesc={prDesc} setPRDesc={setPRDesc}
+            backupEnabled={backupEnabled} setBackupEnabled={setBackupEnabled}
             createPR={createPR}
             onCreated={(result) => { setPrResult(result); setStep("success"); }}
             onBack={() => setStep("diff")}

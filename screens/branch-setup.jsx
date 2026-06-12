@@ -65,7 +65,7 @@ function BranchDropdown({ value, onSelect, branches, loading }) {
   );
 }
 
-function CommitPreview({ branch }) {
+function CommitPreview({ branch, side }) {
   const [commits, setCommits] = useBranchState([]);
   const [loading, setLoading] = useBranchState(false);
   const prevBranch = useBranchRef(null);
@@ -74,11 +74,12 @@ function CommitPreview({ branch }) {
     if (!branch || branch === prevBranch.current) return;
     prevBranch.current = branch;
     setLoading(true);
-    window.api("GET", `/api/branch-commits?branch=${encodeURIComponent(branch)}&top=6`)
+    const sideParam = side ? `&side=${side}` : '';
+    window.api("GET", `/api/branch-commits?branch=${encodeURIComponent(branch)}&top=6${sideParam}`)
       .then(data => setCommits(data.commits || []))
       .catch(() => setCommits([]))
       .finally(() => setLoading(false));
-  }, [branch]);
+  }, [branch, side]);
 
   const formatRelative = (iso) => {
     if (!iso) return '';
@@ -136,10 +137,31 @@ function CommitPreview({ branch }) {
   );
 }
 
-function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch, setWorkingBranch, branches, branchesLoading, onRefresh, onContinue }) {
-  const effectiveBranches = branches;
-  const sb = effectiveBranches.find(b => b.name === source);
-  const tb = effectiveBranches.find(b => b.name === target);
+function RepoBadge({ label, repoSettings, crossRepo }) {
+  if (!repoSettings) return null;
+  const { project, repo } = repoSettings;
+  if (!project && !repo) return null;
+  return (
+    <div style={{
+      marginTop: 6,
+      fontSize: 11,
+      color: crossRepo ? "var(--amber)" : "var(--muted)",
+      fontFamily: "var(--font-mono)",
+      display: "flex", alignItems: "center", gap: 5,
+    }}>
+      {crossRepo && <Icon.Info size={10} />}
+      <span>{project}/{repo}</span>
+    </div>
+  );
+}
+
+function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch, setWorkingBranch, sourceBranches, targetBranches, branchesLoading, onRefresh, onContinue, settings }) {
+  const tb = (targetBranches || []).find(b => b.name === target);
+
+  const srcSettings = settings?.source || {};
+  const tgtSettings = settings?.target || {};
+  const crossRepo = !!(srcSettings.repo && tgtSettings.repo &&
+    (srcSettings.org !== tgtSettings.org || srcSettings.project !== tgtSettings.project || srcSettings.repo !== tgtSettings.repo));
 
   return (
     <div className="screen">
@@ -172,16 +194,17 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                   <BranchDropdown
                     value={source}
                     onSelect={setSource}
-                    branches={effectiveBranches}
+                    branches={sourceBranches || []}
                     loading={branchesLoading}
                   />
-                  <CommitPreview branch={source} />
+                  <RepoBadge repoSettings={srcSettings} crossRepo={crossRepo} />
+                  <CommitPreview branch={source} side="source" />
                 </div>
 
                 <div className="arrow">
                   <div className="chip">
                     <Icon.Merge size={12} />
-                    selective merge
+                    {crossRepo ? "cross-repo merge" : "selective merge"}
                   </div>
                 </div>
 
@@ -193,10 +216,11 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                   <BranchDropdown
                     value={target}
                     onSelect={setTarget}
-                    branches={effectiveBranches}
+                    branches={targetBranches || []}
                     loading={branchesLoading}
                   />
-                  <CommitPreview branch={target} />
+                  <RepoBadge repoSettings={tgtSettings} crossRepo={crossRepo} />
+                  <CommitPreview branch={target} side="target" />
                 </div>
               </div>
             </div>
@@ -249,12 +273,36 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                 {branchesLoading ? (
                   <span style={{ color: "var(--amber)" }}>Loading branches…</span>
                 ) : (
-                  <span style={{ color: "var(--green)" }}>
-                    {effectiveBranches.length} branches loaded
-                  </span>
+                  <>
+                    <div style={{ color: "var(--green)" }}>
+                      {(sourceBranches || []).length} source branches
+                    </div>
+                    <div style={{ color: "var(--green)" }}>
+                      {(targetBranches || []).length} target branches
+                    </div>
+                  </>
                 )}
               </div>
             </div>
+
+            {crossRepo && (
+              <div style={{
+                padding: "10px 12px",
+                background: "color-mix(in srgb, var(--amber) 10%, transparent)",
+                border: "1px solid color-mix(in srgb, var(--amber) 40%, transparent)",
+                borderRadius: 6,
+                fontSize: 12,
+                color: "var(--amber)",
+                lineHeight: 1.5,
+              }}>
+                <div style={{ fontWeight: 600, marginBottom: 4, display: "flex", alignItems: "center", gap: 5 }}>
+                  <Icon.Info size={11} /> Cross-repo merge
+                </div>
+                <div style={{ color: "var(--muted)" }}>
+                  Source and target are in different repositories. Diff uses blob SHA comparison.
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
