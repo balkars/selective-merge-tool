@@ -276,21 +276,6 @@ input, select, textarea {
   -webkit-app-region: drag;
   position: relative;
 }
-.titlebar-traffic {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.traffic-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #3a3f4b;
-}
-.traffic-dot.r { background: #FF5F57; }
-.traffic-dot.y { background: #FEBC2E; }
-.traffic-dot.g { background: #28C840; }
-
 .titlebar-title {
   position: absolute;
   left: 50%;

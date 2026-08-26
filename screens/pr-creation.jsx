@@ -3,13 +3,21 @@
 // ============================================
 const { useState: usePRState, useMemo: usePRMemo } = window.React;
 
+// Date stamp matching the repo's backup convention, e.g. "11JUN2026".
+function backupStamp(d = new Date()) {
+  const months = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  return `${String(d.getDate()).padStart(2, '0')}${months[d.getMonth()]}${d.getFullYear()}`;
+}
+
 function PRCreationScreen({
   source, target, workingBranch,
   included, changedFiles, reviewers,
   selectedReviewers, setSelectedReviewers,
   prTitle, setPRTitle, prDesc, setPRDesc,
+  backupEnabled, setBackupEnabled,
   createPR, onCreated, onBack, showToast
 }) {
+  const backupName = `backup/${target}_${backupStamp()}`;
   const includedFiles = changedFiles.filter(f => included.has(f.id));
   const totalAdd = includedFiles.reduce((s, f) => s + (f.add || 0), 0);
   const totalDel = includedFiles.reduce((s, f) => s + (f.del || 0), 0);
@@ -28,23 +36,23 @@ function PRCreationScreen({
 
   const start = async () => {
     setCreating(true);
-    setPhase("branch");
+    setPhase(backupEnabled ? "backup" : "branch");
     setPhaseProgress(0);
 
     // Animate phase transitions while real API call runs
-    const timer1 = setTimeout(() => { setPhase("push"); setPhaseProgress(33); }, 800);
-    const timer2 = setTimeout(() => { setPhase("pr");   setPhaseProgress(66); }, 2000);
+    const timers = [];
+    if (backupEnabled) timers.push(setTimeout(() => { setPhase("branch"); setPhaseProgress(20); }, 700));
+    timers.push(setTimeout(() => { setPhase("push"); setPhaseProgress(45); }, backupEnabled ? 1400 : 800));
+    timers.push(setTimeout(() => { setPhase("pr");   setPhaseProgress(70); }, backupEnabled ? 2600 : 2000));
 
     try {
       const result = await createPR();
-      clearTimeout(timer1);
-      clearTimeout(timer2);
+      timers.forEach(clearTimeout);
       setPhase("pr");
       setPhaseProgress(100);
       setTimeout(() => onCreated(result), 400);
     } catch (err) {
-      clearTimeout(timer1);
-      clearTimeout(timer2);
+      timers.forEach(clearTimeout);
       setCreating(false);
       setPhase(null);
       showToast && showToast(err.message || "Failed to create PR", "error");
@@ -53,13 +61,16 @@ function PRCreationScreen({
 
   // Pre-flight checks
   const checks = usePRMemo(() => [
+    backupEnabled
+      ? { ok: true,   label: `${target} will be backed up to ${backupName}` }
+      : { ok: "warn", label: `No backup — ${target} has no restore point if the merge goes wrong` },
     { ok: true,   label: "Working branch name is unique" },
     { ok: true,   label: `No protected folders in selection` },
     { ok: true,   label: `All ${included.size} selected files exist on ${source}` },
     ...(includedFiles.some(f => f.path.includes("package.json"))
       ? [{ ok: "warn", label: "package.json modified — review lockfile changes before merging" }]
       : [])
-  ], [included.size, includedFiles]);
+  ], [included.size, includedFiles, backupEnabled, target, backupName]);
 
   const displayedReviewers = reviewers || [];
 
@@ -128,6 +139,34 @@ function PRCreationScreen({
                         <Icon.Lock size={9} />
                       </div>
                       <div className="nm">{target}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="field-group">
+                <label className="field-label">
+                  <Icon.Shield size={12} /> Safety backup
+                </label>
+                <div
+                  onClick={() => setBackupEnabled(b => !b)}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 12,
+                    padding: "12px 14px", cursor: "pointer",
+                    background: "var(--surface)",
+                    border: `1px solid ${backupEnabled ? "var(--blue)" : "var(--hairline)"}`,
+                    borderRadius: "var(--r-md)",
+                  }}
+                >
+                  <div className={`tree-checkbox ${backupEnabled ? "checked" : ""}`} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, color: "var(--ink)", marginBottom: 2 }}>
+                      Back up <span className="mono" style={{ color: "var(--purple)" }}>{target}</span> before raising the PR
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                      {backupEnabled
+                        ? <>Creates <span className="mono" style={{ color: "var(--blue)" }}>{backupName}</span> from the current tip — a restore point if the merge needs reverting.</>
+                        : <>No restore point will be created for <span className="mono">{target}</span>.</>}
                     </div>
                   </div>
                 </div>
@@ -207,6 +246,7 @@ function PRCreationScreen({
                   }} />
                 </div>
                 <div style={{ fontSize: 12, color: "var(--muted)", fontFamily: "var(--font-mono)" }}>
+                  {phase === "backup" && `Backing up ${target} to ${backupName}…`}
                   {phase === "branch" && `Creating ${workingBranch} from ${target}…`}
                   {phase === "push"   && `Pushing ${included.size} files to working branch…`}
                   {phase === "pr"     && `Opening pull request into ${target}…`}
@@ -279,6 +319,12 @@ function PRCreationScreen({
                 What runs
               </div>
               <ol style={{ margin: 0, padding: "0 0 0 18px", fontSize: 12, color: "var(--muted)", lineHeight: 1.7 }}>
+                {backupEnabled && (
+                  <li>
+                    <span className="mono" style={{ color: "var(--ink-2)" }}>POST /refs</span>
+                    {" "}— back up to <span className="mono" style={{ color: "var(--purple)" }}>{backupName}</span>
+                  </li>
+                )}
                 <li>
                   <span className="mono" style={{ color: "var(--ink-2)" }}>POST /refs</span>
                   {" "}— create <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span>
@@ -323,6 +369,7 @@ function PRCreationScreen({
                 display: "inline-block"
               }} />
               <span>
+                {phase === "backup" && `Backing up ${target}…`}
                 {phase === "branch" && `Creating ${workingBranch} from ${target}…`}
                 {phase === "push"   && `Pushing ${included.size} files to working branch…`}
                 {phase === "pr"     && `Opening pull request…`}

@@ -107,6 +107,12 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
   const deselectAll = () => setSelectedFolders([]);
 
   const totalSelected = selectedFolders.length;
+  const folderRels = useFolderMemo(() => {
+    const set = new Set(rows.filter(r => r.type === "folder").map(r => r.rel));
+    return set;
+  }, [rows]);
+  const selectedFolderCount = selectedFolders.filter(s => folderRels.has(s)).length;
+  const selectedFileCount = totalSelected - selectedFolderCount;
   const protectedCount = effectiveTree ? (effectiveTree.children || []).filter(c => c.protected).length : 0;
   const presets = useFolderMemo(() => {
     if (!effectiveTree) return [];
@@ -146,9 +152,11 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
     <div className="screen">
       <div className="screen-header">
         <div>
-          <h1>Choose folders to compare</h1>
+          <h1>Choose what to compare</h1>
           <div className="sub">
-            Only files inside selected folders will be diff'd. Protected folders
+            Select whole folders or individual files — only what you pick here is
+            diff'd against <span className="mono" style={{ color: "var(--blue)" }}>{source}</span>'s
+            counterpart. Protected folders
             (<span className="mono">/deploy</span>, <span className="mono">/infra</span>,
             <span className="mono"> /env</span>, <span className="mono">/.github</span>)
             are excluded by default and cannot be selected.
@@ -251,7 +259,11 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 <div className="summary-stat">
                   <div className="lbl">Folders</div>
-                  <div className="val"><span className="accent">{totalSelected}</span></div>
+                  <div className="val"><span className="accent">{selectedFolderCount}</span></div>
+                </div>
+                <div className="summary-stat">
+                  <div className="lbl">Files</div>
+                  <div className="val"><span className="accent">{selectedFileCount}</span></div>
                 </div>
                 <div className="summary-stat">
                   <div className="lbl">Protected</div>
@@ -314,7 +326,9 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
       <div className="screen-footer">
         <div className="left">
           <div className="summary">
-            <strong>{totalSelected}</strong> folders selected
+            <strong>{selectedFolderCount}</strong> folder{selectedFolderCount !== 1 ? "s" : ""}
+            {selectedFileCount > 0 && <> · <strong>{selectedFileCount}</strong> file{selectedFileCount !== 1 ? "s" : ""}</>}
+            {" "}selected
           </div>
         </div>
         <div className="right">
@@ -323,7 +337,7 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
             Back
           </button>
           <button className="btn btn-primary" onClick={onContinue} disabled={totalSelected === 0}>
-            Compare {totalSelected} folder{totalSelected !== 1 ? "s" : ""}
+            Compare {totalSelected} selection{totalSelected !== 1 ? "s" : ""}
             <Icon.ArrowRight size={14} />
           </button>
         </div>

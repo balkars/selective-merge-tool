@@ -12,6 +12,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
 
   const prId  = prResult?.prId || 0;
   const prUrl = prResult?.prUrl || "";
+  const backupBranch = prResult?.backupBranch || null;
 
   const [copied, setCopied] = useSuccessState(false);
   const copy = () => {
@@ -43,6 +44,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
               </div>
               <h1>Pull request opened</h1>
               <div className="sub" style={{ marginTop: 8 }}>
+                {backupBranch && <><span className="mono" style={{ color: "var(--purple)" }}>{target}</span> was backed up to <span className="mono" style={{ color: "var(--ink-2)" }}>{backupBranch}</span>, </>}
                 <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span> was created from <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>,
                 {" "}<strong style={{ color: "var(--ink)" }}>{included.size} files</strong> were pushed
                 {reviewerCount > 0 && `, and the PR is waiting for ${reviewerCount} reviewer${reviewerCount !== 1 ? "s" : ""}`}.
@@ -104,6 +106,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {[
                 { ms: "+0ms",   label: `Fetched refs from ${orgName}/${repoName}` },
+                ...(backupBranch ? [{ ms: "…", label: `Backed up ${target} to ${backupBranch}` }] : []),
                 { ms: "…",      label: `Created branch ${workingBranch} from ${target}` },
                 { ms: "…",      label: `Pushed ${included.size} files in a single commit` },
                 { ms: "…",      label: prId ? `Opened PR #${prId} into ${target}` : `Opened PR into ${target}` },
@@ -133,10 +136,6 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
               <span><span className="mono">{target}</span> is unchanged until reviewers approve in Azure DevOps</span>
             </div>
             <div className="right">
-              <button className="btn" onClick={onSettings}>
-                <Icon.Settings size={13} />
-                Settings
-              </button>
               <button className="btn btn-primary" onClick={onStartAnother}>
                 <Icon.Refresh size={13} />
                 Start another merge

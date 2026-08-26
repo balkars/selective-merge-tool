@@ -23,15 +23,29 @@ app.use(express.static(__dirname));
 
 // ─── Env helpers ──────────────────────────────────────────────
 function getSettings() {
-  return {
+  const legacy = {
     org:     process.env.AZURE_ORG_URL  || '',
     project: process.env.AZURE_PROJECT  || '',
     repo:    process.env.AZURE_REPO     || '',
     pat:     process.env.AZURE_PAT      || '',
   };
+  return {
+    source: {
+      org:     process.env.SOURCE_ORG_URL  || legacy.org,
+      project: process.env.SOURCE_PROJECT  || legacy.project,
+      repo:    process.env.SOURCE_REPO     || legacy.repo,
+      pat:     process.env.SOURCE_PAT      || legacy.pat,
+    },
+    target: {
+      org:     process.env.TARGET_ORG_URL  || legacy.org,
+      project: process.env.TARGET_PROJECT  || legacy.project,
+      repo:    process.env.TARGET_REPO     || legacy.repo,
+      pat:     process.env.TARGET_PAT      || legacy.pat,
+    },
+  };
 }
 
-function saveSettings({ org, project, repo, pat }) {
+function saveSettings({ source, target }) {
   const envPath = path.join(__dirname, '.env');
   let existing = {};
   try {
@@ -40,19 +54,23 @@ function saveSettings({ org, project, repo, pat }) {
       if (m) existing[m[1].trim()] = m[2].trim();
     });
   } catch {}
-  Object.assign(existing, {
-    AZURE_ORG_URL: org,
-    AZURE_PROJECT: project,
-    AZURE_REPO:    repo,
-    AZURE_PAT:     pat,
-  });
-  const lines = Object.entries(existing).map(([k, v]) => `${k}=${v}`);
-  fs.writeFileSync(envPath, lines.join('\n') + '\n');
-  // Apply to current process
-  process.env.AZURE_ORG_URL  = org;
-  process.env.AZURE_PROJECT  = project;
-  process.env.AZURE_REPO     = repo;
-  process.env.AZURE_PAT      = pat;
+  if (source) {
+    Object.assign(existing, {
+      SOURCE_ORG_URL: source.org, SOURCE_PROJECT: source.project,
+      SOURCE_REPO: source.repo, SOURCE_PAT: source.pat,
+    });
+    process.env.SOURCE_ORG_URL = source.org; process.env.SOURCE_PROJECT = source.project;
+    process.env.SOURCE_REPO = source.repo;   process.env.SOURCE_PAT = source.pat;
+  }
+  if (target) {
+    Object.assign(existing, {
+      TARGET_ORG_URL: target.org, TARGET_PROJECT: target.project,
+      TARGET_REPO: target.repo, TARGET_PAT: target.pat,
+    });
+    process.env.TARGET_ORG_URL = target.org; process.env.TARGET_PROJECT = target.project;
+    process.env.TARGET_REPO = target.repo;   process.env.TARGET_PAT = target.pat;
+  }
+  fs.writeFileSync(envPath, Object.entries(existing).map(([k,v]) => `${k}=${v}`).join('\n') + '\n');
 }
 
 function parseOrgName(org) {
@@ -64,7 +82,7 @@ function parseOrgName(org) {
 
 // ─── Azure API client factory ─────────────────────────────────
 function makeClient(settings) {
-  const { org, project, repo, pat } = settings || getSettings();
+  const { org, project, repo, pat } = settings;
   const orgName = parseOrgName(org);
   const auth = Buffer.from(`:${pat}`).toString('base64');
   const baseURL = `https://dev.azure.com/${orgName}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repo)}/`;
@@ -74,6 +92,30 @@ function makeClient(settings) {
     params:  { 'api-version': '7.0' },
   });
   return { client, orgName, project, repo };
+}
+
+/** Org-scoped client for listing projects / repos (PAT discovery). */
+function makeOrgClient(org, pat) {
+  const orgName = parseOrgName(org);
+  if (!orgName) throw Object.assign(new Error('Organization URL is required'), { status: 400 });
+  if (!pat) throw Object.assign(new Error('PAT is required'), { status: 400 });
+  const auth = Buffer.from(`:${pat}`).toString('base64');
+  const client = axios.create({
+    baseURL: `https://dev.azure.com/${orgName}/`,
+    headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+    params: { 'api-version': '7.0' },
+    maxRedirects: 0,
+  });
+  return { client, orgName };
+}
+
+function mapAdoAuthError(err, fallback) {
+  const status = err.response?.status || err.status;
+  if (status === 302) return 'Organization not found — check your org URL';
+  if (status === 401) return 'Unauthorized — check your PAT and its scopes';
+  if (status === 403) return 'Forbidden — PAT may lack the required scopes';
+  if (status === 404) return 'Not found — check organization / project name';
+  return err.response?.data?.message || err.message || fallback;
 }
 
 // ─── Utilities ────────────────────────────────────────────────
@@ -97,6 +139,29 @@ function relativeTime(date) {
 
 function getInitials(name) {
   return (name || 'U').split(/\s+/).map(p => p[0] || '').join('').toUpperCase().slice(0, 2);
+}
+
+// Date stamp matching the repo's existing backup convention, e.g. "11JUN2026".
+function backupDateStamp(d = new Date()) {
+  const months = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${dd}${months[d.getMonth()]}${d.getFullYear()}`;
+}
+
+// Pick a backup ref name that doesn't collide with an existing one. Returns the
+// branch name without the "refs/heads/" prefix, e.g. "backup/PRODUCTION_11JUN2026".
+async function resolveBackupName(client, target) {
+  const base = `backup/${target}_${backupDateStamp()}`;
+  let existing = new Set();
+  try {
+    const r = await client.get('refs', { params: { filter: `heads/${base}` } });
+    existing = new Set((r.data.value || []).map(x => x.name));
+  } catch { /* treat as no collisions */ }
+  if (!existing.has(`refs/heads/${base}`)) return base;
+  for (let n = 2; ; n++) {
+    const candidate = `${base}_${n}`;
+    if (!existing.has(`refs/heads/${candidate}`)) return candidate;
+  }
 }
 
 function buildTree(items, repoName) {
@@ -179,23 +244,27 @@ function computeDiff(oldText, newText) {
 // GET /api/settings
 app.get('/api/settings', (_req, res) => {
   const s = getSettings();
+  const maskPat = p => p ? p.slice(-4).padStart(Math.min(p.length, 16), '•') : '';
+  const ok = side => !!(side.org && side.project && side.repo && side.pat);
   res.json({
-    org:            s.org,
-    project:        s.project,
-    repo:           s.repo,
-    patMasked:      s.pat ? s.pat.slice(-4).padStart(Math.min(s.pat.length, 16), '•') : '',
-    hasCredentials: !!(s.org && s.project && s.repo && s.pat),
+    source: { org: s.source.org, project: s.source.project, repo: s.source.repo, patMasked: maskPat(s.source.pat), hasCredentials: ok(s.source) },
+    target: { org: s.target.org, project: s.target.project, repo: s.target.repo, patMasked: maskPat(s.target.pat), hasCredentials: ok(s.target) },
+    hasCredentials: ok(s.source) && ok(s.target),
   });
 });
 
 // POST /api/settings
 app.post('/api/settings', (req, res) => {
   try {
-    saveSettings(req.body);
+    if (req.body.source || req.body.target) {
+      saveSettings(req.body);
+    } else {
+      // legacy flat format
+      const cfg = { org: req.body.org, project: req.body.project, repo: req.body.repo, pat: req.body.pat };
+      saveSettings({ source: cfg, target: cfg });
+    }
     res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // POST /api/test-connection
@@ -214,20 +283,50 @@ app.post('/api/test-connection', async (req, res) => {
     const count = r.data.count ?? r.data.value?.length ?? 0;
     res.json({ ok: true, message: `Connected — ${count} branch${count !== 1 ? 'es' : ''} found` });
   } catch (err) {
-    const status = err.response?.status;
-    const msg = status === 302 ? 'Organization not found — check your org URL'
-              : status === 401 ? 'Unauthorized — check your PAT and its scopes'
-              : status === 403 ? 'Forbidden — PAT may lack Code (read) scope'
-              : status === 404 ? 'Repository not found — check org, project, and repo name'
-              : err.response?.data?.message || err.message;
-    res.status(400).json({ ok: false, error: msg });
+    res.status(400).json({ ok: false, error: mapAdoAuthError(err, 'Connection failed') });
+  }
+});
+
+// POST /api/ado/projects — list projects the PAT can access in an org
+app.post('/api/ado/projects', async (req, res) => {
+  try {
+    const { client } = makeOrgClient(req.body.org, req.body.pat);
+    const r = await client.get('_apis/projects', {
+      params: { $top: 500, stateFilter: 'wellFormed' },
+    });
+    const projects = (r.data.value || [])
+      .map(p => ({ id: p.id, name: p.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json({ projects });
+  } catch (err) {
+    console.error('POST /api/ado/projects:', err.response?.data || err.message);
+    res.status(400).json({ error: mapAdoAuthError(err, 'Failed to list projects') });
+  }
+});
+
+// POST /api/ado/repos — list git repos in a project the PAT can access
+app.post('/api/ado/repos', async (req, res) => {
+  try {
+    const project = (req.body.project || '').trim();
+    if (!project) return res.status(400).json({ error: 'Project is required' });
+    const { client } = makeOrgClient(req.body.org, req.body.pat);
+    const r = await client.get(`${encodeURIComponent(project)}/_apis/git/repositories`);
+    const repos = (r.data.value || [])
+      .map(repo => ({ id: repo.id, name: repo.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json({ repos });
+  } catch (err) {
+    console.error('POST /api/ado/repos:', err.response?.data || err.message);
+    res.status(400).json({ error: mapAdoAuthError(err, 'Failed to list repositories') });
   }
 });
 
 // GET /api/branches
 app.get('/api/branches', async (req, res) => {
+  const { side = 'source' } = req.query;
   try {
-    const { client } = makeClient();
+    const s = getSettings();
+    const { client } = makeClient(side === 'target' ? s.target : s.source);
     const refsResp = await client.get('refs', { params: { filter: 'heads/' } });
     const refs = refsResp.data.value || [];
 
@@ -281,11 +380,12 @@ app.get('/api/branches', async (req, res) => {
   }
 });
 
-// GET /api/branch-commits?branch=source-branch&top=8
+// GET /api/branch-commits?branch=source-branch&top=8&side=source
 app.get('/api/branch-commits', async (req, res) => {
-  const { branch = 'source-branch', top = 8 } = req.query;
+  const { branch = 'main', top = 8, side = 'source' } = req.query;
   try {
-    const { client } = makeClient();
+    const s = getSettings();
+    const { client } = makeClient(side === 'target' ? s.target : s.source);
     const r = await client.get('commits', {
       params: {
         'searchCriteria.itemVersion.version': branch,
@@ -307,11 +407,12 @@ app.get('/api/branch-commits', async (req, res) => {
   }
 });
 
-// GET /api/tree?branch=source-branch
+// GET /api/tree?branch=source-branch&side=source
 app.get('/api/tree', async (req, res) => {
-  const { branch = 'source-branch' } = req.query;
+  const { branch = 'main', side = 'source' } = req.query;
   try {
-    const { client, repo } = makeClient();
+    const s = getSettings();
+    const { client, repo } = makeClient(side === 'target' ? s.target : s.source);
     const r = await client.get('items', {
       params: {
         scopePath: '/',
@@ -330,57 +431,72 @@ app.get('/api/tree', async (req, res) => {
 
 // GET /api/diff?source=source-branch&target=target-branch&folders=src,lib
 app.get('/api/diff', async (req, res) => {
-  const { source = 'source-branch', target = 'target-branch', folders } = req.query;
+  const { source = 'main', target = 'main', folders } = req.query;
   try {
-    const { client } = makeClient();
-    const r = await client.get('diffs/commits', {
-      params: {
-        baseVersion:        target,
-        baseVersionType:    'branch',
-        targetVersion:      source,
-        targetVersionType:  'branch',
-        '$top': 500,
-      },
-    });
-
-    let changes = (r.data.changes || []).filter(c => !c.item?.isFolder);
-
-    if (folders) {
-      const fl = folders.split(',').map(f => f.trim()).filter(Boolean);
-      if (fl.length) {
-        changes = changes.filter(c => {
-          const p = (c.item?.path || '').replace(/^\//, '');
-          return fl.some(f => p === f || p.startsWith(f + '/'));
-        });
-      }
-    }
+    const s = getSettings();
+    const { client: sc } = makeClient(s.source);
+    const { client: tc } = makeClient(s.target);
+    const norm = v => (v || '').trim().toLowerCase();
+    const sameRepo = norm(s.source.org) === norm(s.target.org) && norm(s.source.project) === norm(s.target.project) && norm(s.source.repo) === norm(s.target.repo);
 
     function mapChangeType(ct) {
       if (typeof ct === 'number') {
-        if (ct & 2) return 'mod';   // edit
-        if (ct & 1) return 'add';   // add
-        if (ct & 4) return 'del';   // delete
-        if (ct & 8) return 'mod';   // rename → treat as mod
-        return 'mod';
+        if (ct & 2) return 'mod'; if (ct & 1) return 'add'; if (ct & 4) return 'del'; if (ct & 8) return 'mod'; return 'mod';
       }
-      const s = String(ct).toLowerCase();
-      if (s.includes('edit')) return 'mod';
-      if (s.includes('delete')) return 'del';
-      if (s.includes('add')) return 'add';
-      if (s.includes('rename')) return 'mod';
-      return 'mod';
+      const st = String(ct).toLowerCase();
+      if (st.includes('edit')) return 'mod'; if (st.includes('delete')) return 'del'; if (st.includes('add')) return 'add'; return 'mod';
     }
 
-    const files = changes.map((c, idx) => ({
-      id: `f${idx + 1}`,
-      path: (c.item?.path || '').replace(/^\//, ''),
-      change: mapChangeType(c.changeType),
-      add: 0,
-      del: 0,
-      selected: true,
-    }));
+    let files = [];
 
-    res.json({ files });
+    if (sameRepo) {
+      // Fast path: Azure diffs/commits within same repo
+      const PAGE = 1000, MAX = 50000;
+      let allChanges = [];
+      for (let skip = 0; skip < MAX; skip += PAGE) {
+        const r = await sc.get('diffs/commits', {
+          params: { baseVersion: target, baseVersionType: 'branch', targetVersion: source, targetVersionType: 'branch', diffCommonCommit: false, '$top': PAGE, '$skip': skip },
+        });
+        const batch = r.data.changes || [];
+        allChanges = allChanges.concat(batch);
+        if (batch.length < PAGE) break;
+      }
+      let changes = allChanges.filter(c => !c.item?.isFolder);
+      if (folders) {
+        const fl = folders.split(',').map(f => f.trim()).filter(Boolean);
+        if (fl.length) changes = changes.filter(c => { const p = (c.item?.path||'').replace(/^\//,''); return fl.some(f => p === f || p.startsWith(f+'/')); });
+      }
+      files = changes.map((c, i) => ({ id: `f${i+1}`, path: (c.item?.path||'').replace(/^\//,''), change: mapChangeType(c.changeType), add: 0, del: 0, selected: true }));
+    } else {
+      // Cross-repo: compare file trees using git blob SHA (objectId) — same content = same SHA
+      const fl = (folders || '').split(',').map(f => f.trim()).filter(Boolean);
+      if (!fl.length) return res.status(400).json({ error: 'Select at least one folder before comparing cross-repo branches.' });
+
+      const fetchItems = async (client, branch, folderPaths) => {
+        const all = [];
+        for (const fp of folderPaths) {
+          try {
+            const r = await client.get('items', { params: { scopePath: '/'+fp, recursionLevel: 'Full', 'versionDescriptor.version': branch, 'versionDescriptor.versionType': 'branch' } });
+            all.push(...(r.data.value||[]).filter(i => !i.isFolder));
+          } catch { /* folder absent on this side */ }
+        }
+        return all;
+      };
+
+      const [srcItems, tgtItems] = await Promise.all([fetchItems(sc, source, fl), fetchItems(tc, target, fl)]);
+      const srcMap = new Map(srcItems.map(i => [i.path.replace(/^\//,''), i.objectId]));
+      const tgtMap = new Map(tgtItems.map(i => [i.path.replace(/^\//,''), i.objectId]));
+      let idx = 1;
+      for (const [p, sid] of srcMap) {
+        if (!tgtMap.has(p)) files.push({ id: `f${idx++}`, path: p, change: 'add', add: 0, del: 0, selected: true });
+        else if (tgtMap.get(p) !== sid) files.push({ id: `f${idx++}`, path: p, change: 'mod', add: 0, del: 0, selected: true });
+      }
+      for (const [p] of tgtMap) {
+        if (!srcMap.has(p)) files.push({ id: `f${idx++}`, path: p, change: 'del', add: 0, del: 0, selected: true });
+      }
+    }
+
+    res.json({ files, crossRepo: !sameRepo });
   } catch (err) {
     console.error('GET /api/diff:', err.response?.data || err.message);
     res.status(500).json({ error: err.response?.data?.message || err.message });
@@ -389,9 +505,9 @@ app.get('/api/diff', async (req, res) => {
 
 // GET /api/commit-log?source=source-branch&target=target-branch&folders=src,lib
 app.get('/api/commit-log', async (req, res) => {
-  const { source = 'source-branch', target = 'target-branch', folders } = req.query;
+  const { source = 'main', target = 'main', folders } = req.query;
   try {
-    const { client } = makeClient();
+    const { client } = makeClient(getSettings().source);
     const fl = folders ? folders.split(',').map(f => f.trim()).filter(Boolean) : [];
 
     // 1. Get divergence info (aheadCount, commonCommit) from diffs/commits
@@ -501,71 +617,66 @@ app.get('/api/commit-log', async (req, res) => {
 
 // GET /api/file-diff?path=src/foo.ts&source=source-branch&target=target-branch&change=mod
 app.get('/api/file-diff', async (req, res) => {
-  const { path: filePath, source = 'source-branch', target = 'target-branch', change = 'mod' } = req.query;
+  const { path: filePath, source = 'main', target = 'main', change = 'mod' } = req.query;
   try {
-    const { client, orgName, project, repo } = makeClient();
+    const s = getSettings();
+    const { client: sc, orgName: sOrg, project: sProj, repo: sRepo } = makeClient(s.source);
+    const { client: tc, orgName: tOrg, project: tProj, repo: tRepo } = makeClient(s.target);
 
-    const fetchText = async (branch) => {
+    const fetchText = async (client, branch) => {
       try {
         const r = await client.get('items', {
           params: {
-            path: '/' + filePath,
+            path: '/'+filePath,
             'versionDescriptor.version': branch,
             'versionDescriptor.versionType': 'branch',
             '$format': 'text',
           },
-          headers: { Accept: 'text/plain' },
-          responseType: 'text',
+          headers: { Accept: 'text/plain' }, responseType: 'text',
         });
         return typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 2);
-      } catch {
-        return '';
-      }
+      } catch { return ''; }
     };
 
-    // Find the most recent commit that touched this file. For a deleted file we
-    // look on the target branch (it no longer exists on source); otherwise on
-    // source — that's the commit that introduced the incoming change.
     const fetchLastCommit = async () => {
-      const branch = change === 'del' ? target : source;
+      const isDeleted = change === 'del';
+      const client = isDeleted ? tc : sc;
+      const branch = isDeleted ? target : source;
+      const orgName = isDeleted ? tOrg : sOrg;
+      const project = isDeleted ? tProj : sProj;
+      const repo    = isDeleted ? tRepo : sRepo;
       try {
         const r = await client.get('commits', {
           params: {
-            'searchCriteria.itemPath': '/' + filePath,
+            'searchCriteria.itemPath': '/'+filePath,
             'searchCriteria.itemVersion.version': branch,
             'searchCriteria.itemVersion.versionType': 'branch',
-            '$top': 1,
+            'searchCriteria.historyMode': 'fullHistorySimplifyMerges',
+            'searchCriteria.showOldestCommitsFirst': false,
+            '$top': 20,
           },
         });
-        const c = r.data.value?.[0];
+        const ct = x => Math.max(Date.parse(x.author?.date||0)||0, Date.parse(x.committer?.date||0)||0);
+        const c = (r.data.value||[]).slice().sort((a,b)=>ct(b)-ct(a))[0];
         if (!c) return null;
         return {
-          id:      c.commitId,
-          shortId: c.commitId.slice(0, 7),
-          message: (c.comment || '').split('\n')[0].trim(),
-          author:  c.author?.name || c.committer?.name || 'Unknown',
-          date:    c.author?.date || c.committer?.date || '',
+          id: c.commitId, shortId: c.commitId.slice(0,7),
+          message: (c.comment||'').split('\n')[0].trim(),
+          author: c.author?.name || c.committer?.name || 'Unknown',
+          date: c.author?.date || c.committer?.date || '',
           branch,
           url: `https://dev.azure.com/${orgName}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/commit/${c.commitId}`,
         };
-      } catch {
-        return null;
-      }
+      } catch { return null; }
     };
 
     const [targetContent, sourceContent, commit] = await Promise.all([
-      change === 'add' ? Promise.resolve('') : fetchText(target),
-      change === 'del' ? Promise.resolve('') : fetchText(source),
+      change === 'add' ? Promise.resolve('') : fetchText(tc, target),
+      change === 'del' ? Promise.resolve('') : fetchText(sc, source),
       fetchLastCommit(),
     ]);
-
     const diffLines = computeDiff(targetContent, sourceContent);
-    res.json({
-      diffLines,
-      commit,
-      add: diffLines.filter(l => l.type === 'add').length,
-      del: diffLines.filter(l => l.type === 'del').length,
-    });
+    res.json({ diffLines, commit, add: diffLines.filter(l=>l.type==='add').length, del: diffLines.filter(l=>l.type==='del').length });
   } catch (err) {
     console.error('GET /api/file-diff:', err.message);
     res.status(500).json({ error: err.message });
@@ -575,20 +686,20 @@ app.get('/api/file-diff', async (req, res) => {
 // GET /api/reviewers
 app.get('/api/reviewers', async (req, res) => {
   const s = getSettings();
-  const orgName = parseOrgName(s.org);
-  const auth = Buffer.from(`:${s.pat}`).toString('base64');
+  const orgName = parseOrgName(s.target.org);
+  const auth = Buffer.from(`:${s.target.pat}`).toString('base64');
   const COLORS = ['#4D8BFF', '#A371F7', '#3FB950', '#F4A300', '#F85149', '#5B8DFF'];
 
   try {
     const teamsResp = await axios.get(
-      `https://dev.azure.com/${orgName}/_apis/projects/${encodeURIComponent(s.project)}/teams?api-version=7.0`,
+      `https://dev.azure.com/${orgName}/_apis/projects/${encodeURIComponent(s.target.project)}/teams?api-version=7.0`,
       { headers: { Authorization: `Basic ${auth}` } }
     );
     const team = teamsResp.data.value?.[0];
     if (!team) return res.json({ reviewers: [] });
 
     const membersResp = await axios.get(
-      `https://dev.azure.com/${orgName}/_apis/projects/${encodeURIComponent(s.project)}/teams/${team.id}/members?api-version=7.0`,
+      `https://dev.azure.com/${orgName}/_apis/projects/${encodeURIComponent(s.target.project)}/teams/${team.id}/members?api-version=7.0`,
       { headers: { Authorization: `Basic ${auth}` } }
     );
 
@@ -613,17 +724,31 @@ app.get('/api/reviewers', async (req, res) => {
 
 // POST /api/create-pr
 app.post('/api/create-pr', async (req, res) => {
-  const { source, target, workingBranch, files, prTitle, prDesc, reviewers: reviewerList = [] } = req.body;
+  const { source, target, workingBranch, files, prTitle, prDesc, reviewers: reviewerList = [], backup = true } = req.body;
 
   try {
-    const { client, orgName, project, repo } = makeClient();
-    const s = getSettings();
+    const { client, orgName, project, repo } = makeClient(getSettings().target);
+    const sc = makeClient(getSettings().source).client;
 
     // 1. Get target branch tip OID
     const refsR = await client.get('refs', { params: { filter: `heads/${target}` } });
     const targetRef = (refsR.data.value || []).find(r => r.name === `refs/heads/${target}`);
     if (!targetRef) throw new Error(`Branch '${target}' not found`);
     const targetOid = targetRef.objectId;
+
+    // 1b. Snapshot the target branch BEFORE anything else, so there is always a
+    // restore point for branch B at the moment the merge was raised.
+    let backupBranch = null;
+    if (backup) {
+      backupBranch = await resolveBackupName(client, target);
+      const bk = await client.post('refs', [
+        { name: `refs/heads/${backupBranch}`, oldObjectId: '0000000000000000000000000000000000000000', newObjectId: targetOid }
+      ]);
+      const upd = bk.data?.value?.[0];
+      if (upd && upd.success === false) {
+        throw new Error(`Failed to create backup branch '${backupBranch}': ${upd.updateStatus || 'unknown error'}`);
+      }
+    }
 
     // 2. Create working branch
     await client.post('refs', [
@@ -638,7 +763,7 @@ app.post('/api/create-pr', async (req, res) => {
         continue;
       }
       try {
-        const cr = await client.get('items', {
+        const cr = await sc.get('items', {
           params: {
             path: '/' + file.path,
             'versionDescriptor.version': source,
@@ -682,7 +807,7 @@ app.post('/api/create-pr', async (req, res) => {
     const prId = prR.data.pullRequestId;
     const prUrl = `https://dev.azure.com/${orgName}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/pullrequest/${prId}`;
 
-    res.json({ ok: true, prId, prUrl, workingBranch, filesCount: changes.length });
+    res.json({ ok: true, prId, prUrl, workingBranch, filesCount: changes.length, backupBranch });
   } catch (err) {
     console.error('POST /api/create-pr:', err.response?.data || err.message);
     res.status(500).json({ error: err.response?.data?.message || err.message });
@@ -694,9 +819,10 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   const s = getSettings();
   console.log(`\n  Selective Merge Tool  http://localhost:${PORT}`);
-  if (!s.org || !s.pat) {
+  if (!s.source.org || !s.source.pat) {
     console.log(`  First-run: open the app and enter your Azure DevOps credentials.\n`);
   } else {
-    console.log(`  Connected to: ${s.org} / ${s.project} / ${s.repo}\n`);
+    console.log(`  Source: ${s.source.org} / ${s.source.project} / ${s.source.repo}`);
+    console.log(`  Target: ${s.target.org} / ${s.target.project} / ${s.target.repo}\n`);
   }
 });
