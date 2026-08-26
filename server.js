@@ -94,6 +94,30 @@ function makeClient(settings) {
   return { client, orgName, project, repo };
 }
 
+/** Org-scoped client for listing projects / repos (PAT discovery). */
+function makeOrgClient(org, pat) {
+  const orgName = parseOrgName(org);
+  if (!orgName) throw Object.assign(new Error('Organization URL is required'), { status: 400 });
+  if (!pat) throw Object.assign(new Error('PAT is required'), { status: 400 });
+  const auth = Buffer.from(`:${pat}`).toString('base64');
+  const client = axios.create({
+    baseURL: `https://dev.azure.com/${orgName}/`,
+    headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+    params: { 'api-version': '7.0' },
+    maxRedirects: 0,
+  });
+  return { client, orgName };
+}
+
+function mapAdoAuthError(err, fallback) {
+  const status = err.response?.status || err.status;
+  if (status === 302) return 'Organization not found — check your org URL';
+  if (status === 401) return 'Unauthorized — check your PAT and its scopes';
+  if (status === 403) return 'Forbidden — PAT may lack the required scopes';
+  if (status === 404) return 'Not found — check organization / project name';
+  return err.response?.data?.message || err.message || fallback;
+}
+
 // ─── Utilities ────────────────────────────────────────────────
 function relativeTime(date) {
   if (!date) return '?';
@@ -259,13 +283,41 @@ app.post('/api/test-connection', async (req, res) => {
     const count = r.data.count ?? r.data.value?.length ?? 0;
     res.json({ ok: true, message: `Connected — ${count} branch${count !== 1 ? 'es' : ''} found` });
   } catch (err) {
-    const status = err.response?.status;
-    const msg = status === 302 ? 'Organization not found — check your org URL'
-              : status === 401 ? 'Unauthorized — check your PAT and its scopes'
-              : status === 403 ? 'Forbidden — PAT may lack Code (read) scope'
-              : status === 404 ? 'Repository not found — check org, project, and repo name'
-              : err.response?.data?.message || err.message;
-    res.status(400).json({ ok: false, error: msg });
+    res.status(400).json({ ok: false, error: mapAdoAuthError(err, 'Connection failed') });
+  }
+});
+
+// POST /api/ado/projects — list projects the PAT can access in an org
+app.post('/api/ado/projects', async (req, res) => {
+  try {
+    const { client } = makeOrgClient(req.body.org, req.body.pat);
+    const r = await client.get('_apis/projects', {
+      params: { $top: 500, stateFilter: 'wellFormed' },
+    });
+    const projects = (r.data.value || [])
+      .map(p => ({ id: p.id, name: p.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json({ projects });
+  } catch (err) {
+    console.error('POST /api/ado/projects:', err.response?.data || err.message);
+    res.status(400).json({ error: mapAdoAuthError(err, 'Failed to list projects') });
+  }
+});
+
+// POST /api/ado/repos — list git repos in a project the PAT can access
+app.post('/api/ado/repos', async (req, res) => {
+  try {
+    const project = (req.body.project || '').trim();
+    if (!project) return res.status(400).json({ error: 'Project is required' });
+    const { client } = makeOrgClient(req.body.org, req.body.pat);
+    const r = await client.get(`${encodeURIComponent(project)}/_apis/git/repositories`);
+    const repos = (r.data.value || [])
+      .map(repo => ({ id: repo.id, name: repo.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json({ repos });
+  } catch (err) {
+    console.error('POST /api/ado/repos:', err.response?.data || err.message);
+    res.status(400).json({ error: mapAdoAuthError(err, 'Failed to list repositories') });
   }
 });
 
@@ -384,7 +436,8 @@ app.get('/api/diff', async (req, res) => {
     const s = getSettings();
     const { client: sc } = makeClient(s.source);
     const { client: tc } = makeClient(s.target);
-    const sameRepo = s.source.org === s.target.org && s.source.project === s.target.project && s.source.repo === s.target.repo;
+    const norm = v => (v || '').trim().toLowerCase();
+    const sameRepo = norm(s.source.org) === norm(s.target.org) && norm(s.source.project) === norm(s.target.project) && norm(s.source.repo) === norm(s.target.repo);
 
     function mapChangeType(ct) {
       if (typeof ct === 'number') {

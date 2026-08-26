@@ -160,8 +160,9 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
 
   const srcSettings = settings?.source || {};
   const tgtSettings = settings?.target || {};
+  const norm = s => (s || '').trim().toLowerCase();
   const crossRepo = !!(srcSettings.repo && tgtSettings.repo &&
-    (srcSettings.org !== tgtSettings.org || srcSettings.project !== tgtSettings.project || srcSettings.repo !== tgtSettings.repo));
+    (norm(srcSettings.org) !== norm(tgtSettings.org) || norm(srcSettings.project) !== norm(tgtSettings.project) || norm(srcSettings.repo) !== norm(tgtSettings.repo)));
 
   return (
     <div className="screen">
