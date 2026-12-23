@@ -86,6 +86,8 @@ Then open **http://localhost:3000**.
 
 The default port is `3000`; override it with the `PORT` environment variable.
 
+The tool only answers on your own computer, because it has no login and acts with your access token. To share it on a network you trust, set `HOST=0.0.0.0`.
+
 ### Connect
 
 On first run you'll be prompted for your connection details (later editable via **Settings**):
