@@ -6,6 +6,7 @@ const express = require('express');
 const axios   = require('axios');
 const fs      = require('fs');
 const path    = require('path');
+const crypto  = require('crypto');
 const Diff    = require('diff');
 
 require('dotenv').config();
@@ -162,6 +163,48 @@ async function resolveBackupName(client, target) {
     const candidate = `${base}_${n}`;
     if (!existing.has(`refs/heads/${candidate}`)) return candidate;
   }
+}
+
+// Retry when Azure DevOps is busy (429, 5xx) or the connection drops.
+async function withRetry(call, tries = 4) {
+  for (let n = 1; ; n++) {
+    try {
+      return await call();
+    } catch (e) {
+      const status = e.response?.status;
+      if (n >= tries || (status && status !== 429 && status < 500)) throw e;
+      const wait = Number(e.response?.headers?.['retry-after']) || n;
+      await new Promise(done => setTimeout(done, Math.min(wait, 30) * 1000));
+    }
+  }
+}
+
+// path -> git blob id, for every file on a branch.
+async function fetchBlobIds(client, branch) {
+  const r = await withRetry(() => client.get('items', {
+    params: {
+      scopePath: '/',
+      recursionLevel: 'Full',
+      'versionDescriptor.version': branch,
+      'versionDescriptor.versionType': 'branch',
+    },
+  }));
+  return new Map((r.data.value || []).filter(i => !i.isFolder).map(i => [i.path.replace(/^\//, ''), i.objectId]));
+}
+
+// One file, byte for byte, fetched by its git blob id. Reading it as text would damage
+// images and drop the BOM of .NET files. The id is a hash of the content, so check it.
+async function fetchBlob(client, blobId) {
+  if (!blobId) throw new Error('not found on the branch');
+  const r = await withRetry(() => client.get(`blobs/${blobId}`, {
+    params: { '$format': 'octetstream' },
+    headers: { Accept: 'application/octet-stream' },
+    responseType: 'arraybuffer',
+  }));
+  const bytes = Buffer.from(r.data);
+  const got = crypto.createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  if (got !== blobId) throw new Error('content did not match the branch');
+  return bytes;
 }
 
 function buildTree(items, repoName) {
@@ -736,6 +779,33 @@ app.post('/api/create-pr', async (req, res) => {
     if (!targetRef) throw new Error(`Branch '${target}' not found`);
     const targetOid = targetRef.objectId;
 
+    // 1a. Read every selected file before creating anything. If one can't be read
+    // exactly, stop here: a PR must never be missing a file the user selected.
+    const changes = [];
+    const failed = [];
+    const ids = files.some(f => f.change !== 'del') ? await fetchBlobIds(sc, source) : new Map();
+    for (const file of files) {
+      if (file.change === 'del') {
+        changes.push({ changeType: 'delete', item: { path: '/' + file.path } });
+        continue;
+      }
+      try {
+        const bytes = await fetchBlob(sc, ids.get(file.path));
+        changes.push({
+          changeType: file.change === 'add' ? 'add' : 'edit',
+          item: { path: '/' + file.path },
+          newContent: { content: bytes.toString('base64'), contentType: 'base64encoded' },
+        });
+      } catch (e) {
+        failed.push(`${file.path} (${e.response?.status ? `HTTP ${e.response.status}` : e.message})`);
+      }
+    }
+    if (failed.length) {
+      const list = failed.slice(0, 5).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
+      throw new Error(`Nothing was created. ${failed.length} of ${files.length} files could not be read from '${source}': ${list}`);
+    }
+    if (changes.length === 0) throw new Error('No files selected');
+
     // 1b. Snapshot the target branch BEFORE anything else, so there is always a
     // restore point for branch B at the moment the merge was raised.
     let backupBranch = null;
@@ -755,38 +825,7 @@ app.post('/api/create-pr', async (req, res) => {
       { name: `refs/heads/${workingBranch}`, oldObjectId: '0000000000000000000000000000000000000000', newObjectId: targetOid }
     ]);
 
-    // 3. Build changes array — fetch content from source for each file
-    const changes = [];
-    for (const file of files) {
-      if (file.change === 'del') {
-        changes.push({ changeType: 'delete', item: { path: '/' + file.path } });
-        continue;
-      }
-      try {
-        const cr = await sc.get('items', {
-          params: {
-            path: '/' + file.path,
-            'versionDescriptor.version': source,
-            'versionDescriptor.versionType': 'branch',
-            '$format': 'text',
-          },
-          headers: { Accept: 'text/plain' },
-          responseType: 'text',
-        });
-        const text = typeof cr.data === 'string' ? cr.data : JSON.stringify(cr.data, null, 2);
-        changes.push({
-          changeType: file.change === 'add' ? 'add' : 'edit',
-          item: { path: '/' + file.path },
-          newContent: { content: Buffer.from(text).toString('base64'), contentType: 'base64encoded' },
-        });
-      } catch (e) {
-        console.warn(`Skip ${file.path}: ${e.message}`);
-      }
-    }
-
-    if (changes.length === 0) throw new Error('No file content could be fetched from source branch');
-
-    // 4. Push all changes in one commit
+    // 3. Push all changes in one commit
     await client.post('pushes', {
       refUpdates: [{ name: `refs/heads/${workingBranch}`, oldObjectId: targetOid }],
       commits: [{
@@ -795,7 +834,7 @@ app.post('/api/create-pr', async (req, res) => {
       }],
     });
 
-    // 5. Create PR
+    // 4. Create PR
     const prR = await client.post('pullrequests', {
       title:         prTitle,
       description:   prDesc,
@@ -816,7 +855,10 @@ app.post('/api/create-pr', async (req, res) => {
 
 // ─── Start ─────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+// Only reachable from this computer by default: there is no login, and the server
+// acts with your access token. Set HOST=0.0.0.0 to share it on a network you trust.
+const HOST = process.env.HOST || '127.0.0.1';
+app.listen(PORT, HOST, () => {
   const s = getSettings();
   console.log(`\n  Selective Merge Tool  http://localhost:${PORT}`);
   if (!s.source.org || !s.source.pat) {
