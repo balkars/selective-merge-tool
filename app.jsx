@@ -252,6 +252,24 @@ function App() {
     setPRDesc(buildDescription(changedFiles.filter(f => included.has(f.id)), source, target));
   }, [changedFiles, included, source, target]);
 
+  // Take files into the PR that the "Did you forget a file?" check found. They can be
+  // outside the chosen folders, so they may not be in the list yet.
+  const addFiles = useCallback((files) => {
+    const known = new Map(changedFiles.map(f => [f.path, f]));
+    const added = files.map(f => known.get(f.path) || { id: `added:${f.path}`, path: f.path, change: f.change, add: 0, del: 0 });
+    const list = [...changedFiles, ...added.filter(f => !known.has(f.path))];
+    const next = new Set([...included, ...added.map(f => f.id)]);
+    setChangedFiles(list);
+    setIncluded(next);
+    // Refresh the description, but leave it alone when someone has written in it.
+    const before = buildDescription(changedFiles.filter(f => included.has(f.id)), source, target);
+    if (prDesc === before) {
+      setPRDesc(buildDescription(list.filter(f => next.has(f.id)), source, target));
+    } else {
+      setPRDesc(prDesc.trimEnd() + "\n\n### Also included\n" + added.map(describeFile).join("\n"));
+    }
+  }, [changedFiles, included, prDesc, source, target]);
+
   const createPR = useCallback(async () => {
     const files = changedFiles
       .filter(f => included.has(f.id))
@@ -380,6 +398,7 @@ function App() {
             source={source} target={target} workingBranch={workingBranch}
             included={included}
             changedFiles={changedFiles}
+            onAddFiles={addFiles}
             reviewers={reviewers}
             selectedReviewers={selectedReviewers} setSelectedReviewers={setSelectedReviewers}
             prTitle={prTitle} setPRTitle={setPRTitle}
@@ -455,10 +474,12 @@ function App() {
   );
 }
 
+function describeFile(f) {
+  return `- \`${f.path}\`${f.change === "add" ? " *(new)*" : f.change === "del" ? " *(deleted)*" : ""}`;
+}
+
 function buildDescription(files, source = '', target = '') {
-  const lines = (files || []).slice(0, 8).map(f =>
-    `- \`${f.path}\`${f.change === "add" ? " *(new)*" : f.change === "del" ? " *(deleted)*" : ""}`
-  );
+  const lines = (files || []).slice(0, 8).map(describeFile);
   const extra = files.length > 8 ? [`- _…and ${files.length - 8} more_`] : [];
   return [
     "## Selective merge",

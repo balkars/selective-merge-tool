@@ -11,7 +11,7 @@ function backupStamp(d = new Date()) {
 
 function PRCreationScreen({
   source, target, workingBranch,
-  included, changedFiles, reviewers,
+  included, changedFiles, onAddFiles, reviewers,
   selectedReviewers, setSelectedReviewers,
   prTitle, setPRTitle, prDesc, setPRDesc,
   backupEnabled, setBackupEnabled,
@@ -21,6 +21,10 @@ function PRCreationScreen({
   const includedFiles = changedFiles.filter(f => included.has(f.id));
   const totalAdd = includedFiles.reduce((s, f) => s + (f.add || 0), 0);
   const totalDel = includedFiles.reduce((s, f) => s + (f.del || 0), 0);
+
+  const forgotten = window.useForgottenFiles(source, target, includedFiles);
+  const missing = forgotten.result ? forgotten.result.files.length : 0;
+  const protectedFiles = includedFiles.filter(f => /^(deploy|infra|env|\.github)\//.test(f.path)).length;
 
   const [creating, setCreating] = usePRState(false);
   const [phase, setPhase]       = usePRState(null); // branch|push|pr
@@ -65,12 +69,17 @@ function PRCreationScreen({
       ? { ok: true,   label: `${target} will be backed up to ${backupName}` }
       : { ok: "warn", label: `No backup — ${target} has no restore point if the merge goes wrong` },
     { ok: true,   label: "Working branch name is unique" },
-    { ok: true,   label: `No protected folders in selection` },
+    protectedFiles
+      ? { ok: "warn", label: `${protectedFiles} file${protectedFiles !== 1 ? "s" : ""} from a protected folder in selection` }
+      : { ok: true,   label: "No protected folders in selection" },
     { ok: true,   label: `All ${included.size} selected files exist on ${source}` },
+    ...(missing
+      ? [{ ok: "warn", label: `${missing} file${missing !== 1 ? "s" : ""} may be forgotten — see the top of this page` }]
+      : []),
     ...(includedFiles.some(f => f.path.includes("package.json"))
       ? [{ ok: "warn", label: "package.json modified — review lockfile changes before merging" }]
       : [])
-  ], [included.size, includedFiles, backupEnabled, target, backupName]);
+  ], [included.size, includedFiles, protectedFiles, missing, backupEnabled, target, backupName]);
 
   const displayedReviewers = reviewers || [];
 
@@ -90,6 +99,8 @@ function PRCreationScreen({
       <div className="screen-body">
         <div className="pr-screen">
           <div className="pr-main">
+            <window.ForgottenFiles check={forgotten} source={source} target={target} onAdd={onAddFiles} disabled={creating} />
+
             <div className="pr-form">
               <div className="field-group">
                 <label className="field-label">

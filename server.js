@@ -7,6 +7,7 @@ const axios   = require('axios');
 const fs      = require('fs');
 const path    = require('path');
 const crypto  = require('crypto');
+const { spawn } = require('child_process');
 const Diff    = require('diff');
 
 require('dotenv').config();
@@ -207,8 +208,9 @@ async function fetchBlob(client, blobId) {
   return bytes;
 }
 
+const PROTECTED = new Set(['deploy', 'infra', 'env', '.github']);
+
 function buildTree(items, repoName) {
-  const PROTECTED = new Set(['deploy', 'infra', 'env', '.github']);
   const root = { name: repoName, type: 'folder', children: [] };
   const nodeMap = new Map([['', root]]);
 
@@ -248,6 +250,107 @@ function buildTree(items, repoName) {
   }
   countFiles(root);
   return root;
+}
+
+// ─── Did I forget a file? ─────────────────────────────────────
+// checks/forgotten.py reads the code. Everything below only gets it the files:
+// from Azure DevOps into memory, never onto the disk.
+const READS_CODE = /\.(pyi?|[cm]?[jt]s|[jt]sx|vue|svelte)$/i;
+const READS_CONFIG = /(^|\/)((ts|js)config[^/]*\.json|package\.json|[^/]*Dockerfile[^/]*|\.env\.(example|sample|template|dist))$|\.(ya?ml|toml|ini|cfg|tf)$/i;
+const NEVER_READS = /(^|\/)(node_modules|bower_components|dist|vendor|locales?|\.yarn)\/|\.min\.[cm]?js$|-lock\.ya?ml$/i;
+const readsFile = p => (READS_CODE.test(p) || READS_CONFIG.test(p)) && !NEVER_READS.test(p);
+
+// Many files at once, as zips. The number of files allowed in one call isn't documented,
+// so when a batch is refused, try it in halves.
+async function fetchZips(client, blobIds) {
+  if (!blobIds.length) return [];
+  if (blobIds.length > 400) {
+    const zips = [];
+    for (let i = 0; i < blobIds.length; i += 400) zips.push(...await fetchZips(client, blobIds.slice(i, i + 400)));
+    return zips;
+  }
+  try {
+    const r = await withRetry(() => client.post('blobs', blobIds, {
+      headers: { Accept: 'application/zip' },
+      responseType: 'arraybuffer',
+    }));
+    return [Buffer.from(r.data)];
+  } catch (e) {
+    const status = e.response?.status;
+    if (!status || status === 401 || status === 403 || status === 429 || status >= 500) throw e;
+    if (blobIds.length === 1) return []; // the checker reports it as a file it couldn't read
+    const half = Math.ceil(blobIds.length / 2);
+    return [...await fetchZips(client, blobIds.slice(0, half)), ...await fetchZips(client, blobIds.slice(half))];
+  }
+}
+
+function run(command, args, input, seconds) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { windowsHide: true });
+    const out = [], err = [];
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`it took longer than ${seconds} seconds`)); }, seconds * 1000);
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.stdout.on('data', d => out.push(d));
+    child.stderr.on('data', d => err.push(d));
+    child.stdin.on('error', () => {}); // it stopped early; its exit code says why
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code === 0) return resolve(Buffer.concat(out).toString('utf8'));
+      const last = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
+      reject(new Error(last || `it stopped with code ${code}`));
+    });
+    for (const part of input) child.stdin.write(part);
+    child.stdin.end();
+  });
+}
+
+// The first Python that is new enough. Windows has a `python` that only opens the Store, so ask each one.
+let python = null;
+async function findPython() {
+  if (python) return python;
+  for (const candidate of [['python3'], ['python'], ['py', '-3']]) {
+    const [command, ...args] = candidate;
+    const answer = await run(command, [...args, '-I', '-c', 'import sys; print(sys.version_info >= (3, 9))'], [], 10).catch(() => '');
+    if (answer.trim() === 'True') return (python = candidate);
+  }
+  throw new Error('it needs Python 3.9 or newer on this computer');
+}
+
+// Kept between checks, so checking again after adding a file only fetches what is new.
+const fetched = { ids: new Set(), zips: [], bytes: 0 };
+
+async function findForgottenFiles(source, target, picked) {
+  const [command, ...args] = await findPython();
+  const settings = getSettings();
+  const sc = makeClient(settings.source).client;
+  const tc = makeClient(settings.target).client;
+  const [sourceIds, targetIds] = await Promise.all([fetchBlobIds(sc, source), fetchBlobIds(tc, target)]);
+  const wantedFrom = ids => new Set([...ids].filter(([p]) => readsFile(p)).map(([, id]) => id));
+  const fromSource = wantedFrom(sourceIds);
+  const fromTarget = wantedFrom(targetIds);
+
+  if (fetched.bytes > 300e6) Object.assign(fetched, { ids: new Set(), zips: [], bytes: 0 });
+  const missing = ids => [...ids].filter(id => !fetched.ids.has(id));
+  for (const [client, ids] of [[sc, missing(fromSource)], [tc, missing([...fromTarget].filter(id => !fromSource.has(id)))]]) {
+    for (const zip of await fetchZips(client, ids)) {
+      fetched.zips.push(zip);
+      fetched.bytes += zip.length;
+    }
+    ids.forEach(id => fetched.ids.add(id));
+  }
+
+  const head = {
+    source: Object.fromEntries(sourceIds), target: Object.fromEntries(targetIds), picked,
+    wanted: [...new Set([...fromSource, ...fromTarget])], zips: fetched.zips.map(z => z.length),
+  };
+  const script = path.join(__dirname, 'checks', 'forgotten.py');
+  const result = JSON.parse(await run(command, [...args, '-I', script], [JSON.stringify(head) + '\n', ...fetched.zips], 120));
+  result.unread.forEach(id => fetched.ids.delete(id)); // ask for these again next time
+  return {
+    ...result,
+    unread: result.unread.length,
+    files: result.files.map(f => ({ ...f, protected: PROTECTED.has(f.path.split('/')[0]) })),
+  };
 }
 
 function computeDiff(oldText, newText) {
@@ -762,6 +865,18 @@ app.get('/api/reviewers', async (req, res) => {
   } catch (err) {
     console.error('GET /api/reviewers:', err.response?.data?.message || err.message);
     res.json({ reviewers: [], warning: 'Could not fetch team members' });
+  }
+});
+
+// POST /api/forgotten-files — what else has to be in this PR for its code to work?
+// Only advice: when it can't be worked out, the UI says so and the PR can still be raised.
+app.post('/api/forgotten-files', async (req, res) => {
+  const { source, target, files = [] } = req.body;
+  try {
+    res.json(await findForgottenFiles(source, target, files));
+  } catch (err) {
+    console.error('POST /api/forgotten-files:', err.response?.status || '', err.message);
+    res.status(500).json({ error: err.response ? mapAdoAuthError(err) : err.message });
   }
 });
 

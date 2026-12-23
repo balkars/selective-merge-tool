@@ -938,6 +938,10 @@
 }
 .file-row .file-changes .add { color: var(--green); }
 .file-row .file-changes .del { color: var(--red); }
+.change-dot { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.change-dot.add { background: var(--green); }
+.change-dot.mod { background: var(--amber); }
+.change-dot.del { background: var(--red); }
 .file-row .change-dot {
   width: 8px; height: 8px; border-radius: 2px;
   flex-shrink: 0;
