@@ -7,8 +7,9 @@ const axios   = require('axios');
 const fs      = require('fs');
 const path    = require('path');
 const crypto  = require('crypto');
-const { spawn } = require('child_process');
 const Diff    = require('diff');
+
+const { run, findPython } = require('./checks/python');
 
 require('dotenv').config();
 
@@ -282,38 +283,6 @@ async function fetchZips(client, blobIds) {
     const half = Math.ceil(blobIds.length / 2);
     return [...await fetchZips(client, blobIds.slice(0, half)), ...await fetchZips(client, blobIds.slice(half))];
   }
-}
-
-function run(command, args, input, seconds) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true });
-    const out = [], err = [];
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`it took longer than ${seconds} seconds`)); }, seconds * 1000);
-    child.on('error', e => { clearTimeout(timer); reject(e); });
-    child.stdout.on('data', d => out.push(d));
-    child.stderr.on('data', d => err.push(d));
-    child.stdin.on('error', () => {}); // it stopped early; its exit code says why
-    child.on('close', code => {
-      clearTimeout(timer);
-      if (code === 0) return resolve(Buffer.concat(out).toString('utf8'));
-      const last = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
-      reject(new Error(last || `it stopped with code ${code}`));
-    });
-    for (const part of input) child.stdin.write(part);
-    child.stdin.end();
-  });
-}
-
-// The first Python that is new enough. Windows has a `python` that only opens the Store, so ask each one.
-let python = null;
-async function findPython() {
-  if (python) return python;
-  for (const candidate of [['python3'], ['python'], ['py', '-3']]) {
-    const [command, ...args] = candidate;
-    const answer = await run(command, [...args, '-I', '-c', 'import sys; print(sys.version_info >= (3, 9))'], [], 10).catch(() => '');
-    if (answer.trim() === 'True') return (python = candidate);
-  }
-  throw new Error('it needs Python 3.9 or newer on this computer');
 }
 
 // Kept between checks, so checking again after adding a file only fetches what is new.

@@ -1,12 +1,17 @@
 """python3 checks/test_forgotten.py"""
 import unittest
 
-from forgotten import run
+from forgotten import Check, run
 
 
 def check(target, source, picked):
     ids = lambda files: {p: str(hash(t)) for p, t in files.items()}
-    return run(target, source, ids(target), ids(source), picked)
+    c = Check(target, source, ids(target), ids(source))
+    if isinstance(picked, dict):  # any other result, such as a cherry-pick
+        c.use(picked, ids(picked))
+    else:
+        c.take(picked)
+    return run(c)
 
 
 def paths(result):
@@ -31,6 +36,37 @@ class Forgotten(unittest.TestCase):
         target = {"util.py": "def old(): pass\n", "job.py": "from util import old\n"}
         source = {"util.py": "def new(): pass\n", "job.py": "from util import new\n"}
         self.assertEqual(paths(check(target, source, ["util.py"])), ["job.py"])
+
+    def test_a_break_that_the_source_has_too(self):
+        target = {"util.py": "def old(): pass\n", "job.py": "from util import old\n"}
+        source = {**target, "util.py": "def new(): pass\n"}
+        result = check(target, source, ["util.py"])
+        self.assertEqual((paths(result), result["broken"]), ([], 1))
+        self.assertEqual(result["left"], [{"file": "job.py", "line": 1, "name": "old", "stays": True}])
+        source["job.py"] = "from util import old  # changed, still broken\n"
+        result = check(target, source, ["util.py"])
+        self.assertEqual((paths(result), len(result["left"])), ([], 1))
+
+    def test_package_folder_without_an_init_file(self):
+        source = {"a.py": "from tools.tax import rate\nfrom tools import vat\nimport tools\n", "tools/tax.py": "rate = 1\n", "tools/vat.py": ""}
+        result = check({"a.py": ""}, source, ["a.py"])
+        self.assertEqual([(f["path"], f["change"]) for f in result["files"]], [("tools/tax.py", "add"), ("tools/vat.py", "add")])
+
+    def test_class_member_that_is_removed(self):
+        target = {"m.py": "class A:\n    def x(self): pass\nclass B(Model):\n    def x(self): pass\n", "job.py": "from m import A, B\nA.x\nB.x\n"}
+        source = {"m.py": "class A:\n    def y(self): pass\nclass B(Model):\n    def y(self): pass\n", "job.py": "from m import A, B\nA.y\nB.y\n"}
+        result = check(target, source, ["m.py"])
+        self.assertEqual([(f["path"], [w["name"] for w in f["why"]]) for f in result["files"]], [("job.py", ["A.x"])])  # B may inherit x
+
+    def test_comment_marks_inside_strings(self):
+        page = "const all = 'src/**/*.ts'\nimport { a } from './lib'\nconst url = `http://x/*` /* real comment */\n// import { b } from './lib'\n"
+        self.assertEqual(paths(check({"p.ts": ""}, {"p.ts": page, "lib.ts": "export const a = 1"}, ["p.ts"])), ["lib.ts"])
+
+    def test_cherry_pick_that_leaves_something_behind(self):
+        target = {"pay.py": "def pay(): pass\n", "tax.py": "", "job.py": "from tax import gone\n"}
+        source = {"pay.py": "from tax import rate\ndef refund(): pass\ndef pay(): return rate\n", "tax.py": "rate = 1\n", "job.py": ""}
+        result = check(target, source, {**target, "pay.py": "from tax import rate\ndef pay(): return rate\n"})
+        self.assertEqual((paths(result), result["broken"], result["checked"]), (["tax.py"], 1, 1))
 
     def test_what_was_already_broken_is_not_reported(self):
         target = {"util.py": "x = 1\n", "job.py": "from util import gone\n"}

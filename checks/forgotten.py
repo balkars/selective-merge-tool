@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import warnings
 import zipfile
 
 JS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs", ".vue", ".svelte")
@@ -53,11 +54,26 @@ class Module:
         self.attributes = []    # (line, module, imported name or None, attribute): thing.attribute
         self.loose = {}         # name -> line, for names that must come from an `import *`
         self.after = []         # (line, app, migration): Django migrations that have to run before this one
+        self._words = None
         self.failed = False
 
 
+    def words(self):
+        """Every word in its imports. A file can only be affected by files whose name is among them."""
+        if self._words is None:
+            out = {name for _, _, name in self.after}
+            for _, kind, module, name in self.imports:
+                parts = (module[0] or "").split(".") if kind == "py" else [module, *module.split("/")]
+                out.update(parts, [name], (re.sub(r"\.\w+$", "", x) for x in parts))
+            self._words = out
+        return self._words
+
+
 def parse_python(text):
-    m, tree = Module(), ast.parse(text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # about the code that is read, not about this check
+        m, tree = Module(), ast.parse(text)
+    nodes = list(ast.walk(tree))
 
     def assigned(node):
         return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
@@ -109,7 +125,7 @@ def parse_python(text):
                 m.public = (m.public or set()) | {x.value for x in inside if isinstance(x, ast.Constant) and isinstance(x.value, str)}
 
     known = {}
-    for n in ast.walk(tree):
+    for n in nodes:
         if isinstance(n, ast.ImportFrom):
             for a in n.names:
                 m.imports.append((n.lineno, "py", (n.module, n.level), None if a.name == "*" else a.name))
@@ -118,14 +134,14 @@ def parse_python(text):
             for a in n.names:
                 m.imports.append((n.lineno, "py", (a.name, 0), None))
                 known[a.asname or a.name] = ((a.name, 0), None)
-    for n in ast.walk(tree):
+    for n in nodes:
         if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and isinstance(n.value, (ast.Name, ast.Attribute)):
             k = ast.unparse(n.value)
             if k in known:
                 m.attributes.append((n.lineno, *known[k], n.attr))
 
     if "class Migration" in text:
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "dependencies" for t in n.targets):
                 for x in ast.walk(n.value):
                     if isinstance(x, ast.Tuple) and len(x.elts) == 2 and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in x.elts):
@@ -133,7 +149,7 @@ def parse_python(text):
 
     if "import *" in text:
         own = set(dir(builtins)) | m.names
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
                 own.add(n.id)
             elif isinstance(n, ast.arg):
@@ -144,18 +160,23 @@ def parse_python(text):
                 own.add(n.name)
             elif isinstance(n, (ast.Import, ast.ImportFrom)):
                 own |= {(a.asname or a.name).split(".")[0] for a in n.names}
-        for n in ast.walk(tree):
+        for n in nodes:
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in own:
                 m.loose.setdefault(n.id, n.lineno)
     return m
 
 
+JS_STRING = r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"
+JS_LINE_COMMENT = r"(?<![:\\\"'`])//[^\n]*"
+JS_COMMENTS = re.compile(JS_STRING + "|" + JS_LINE_COMMENT + r"|/\*.*?\*/", re.S)
+JS_LINE_COMMENTS = re.compile(JS_STRING + "|" + JS_LINE_COMMENT, re.S)
+
+
 def without_comments(text):
-    """Comments become spaces, so that line numbers stay right."""
-    blank = lambda m: re.sub(r"[^\n]", " ", m[0])
-    end = text.rfind("*/") + 2 if "*/" in text else 0
-    text = re.sub(r"/\*.*?\*/", blank, text[:end], flags=re.S) + text[end:]
-    return re.sub(r"(?<![:\\\"'`])//[^\n]*", blank, text)
+    """Comments become spaces, so that line numbers stay right. Strings that look like comments stay."""
+    blank = lambda m: re.sub(r"[^\n]", " ", m[0]) if m[0][0] == "/" else m[0]
+    end = text.rfind("*/") + 2 if "*/" in text else 0  # after this, no /* is ever closed
+    return JS_COMMENTS.sub(blank, text[:end]) + JS_LINE_COMMENTS.sub(blank, text[end:])
 
 
 # These read any file in time that grows with its size, however odd the file is.
@@ -250,6 +271,15 @@ class Tree:
         self.folders = {os.path.dirname(p) for p in files}
         self.aliases = self._aliases()
         self.migrations = {tuple(p[:-3].split("/")[-3::2]): p for p in files if "/migrations/" in p and p.endswith(".py")}
+
+    def called(self, path):
+        """What an import of this file would have to mention."""
+        folder, name = os.path.split(path)
+        stem = re.sub(r"(\.d)?\.\w+$", "", name)
+        out = {stem, re.sub(r"\.\w+$", "", name)}
+        if stem in ("__init__", "index"):
+            out.add(os.path.basename(folder))
+        return out | {short for _, short, real, star in self.aliases if real == folder and not star}
 
     def _aliases(self):
         """Import shortcuts from tsconfig.json, and the names of packages in this repo."""
@@ -375,127 +405,161 @@ def _tidy(path):
 # ---------------------------------------------------------------- the check
 
 class Check:
+    """target: the branch that receives the release. source: where the changes come from.
+    result: the target after the release. By default that is the target with whole files taken
+    from the source; `use` sets any other result, such as a cherry-pick."""
+
     def __init__(self, target, source, target_ids, source_ids):
         self.target, self.source = Tree(target), Tree(source)
         self.target_ids, self.source_ids = target_ids, source_ids
+        self.files, self.ids, self.tree = target, target_ids, self.target
 
-    def after(self, picked):
-        """The target branch as it will be with these files taken from the source."""
-        files, ids = dict(self.target.files), dict(self.target_ids)
-        for p in picked:
+    def use(self, files, ids):
+        self.files, self.ids, self.tree = files, ids, Tree(files)
+
+    def take(self, paths):
+        """Put these files into the result as they are in the source."""
+        files, ids = dict(self.files), dict(self.ids)
+        for p in paths:
             if p in self.source.files:
                 files[p], ids[p] = self.source.files[p], self.source_ids[p]
             else:
                 files.pop(p, None)
                 ids.pop(p, None)
-        return Tree(files), ids
+        self.use(files, ids)
 
-    def broken(self, picked):
-        """References that would break: [{file, line, name, add: [paths], stays}]"""
-        tree, ids = self.after(picked)
-        out, seen = [], set()
+    def changed(self):
+        return {p for p in self.ids.keys() | self.target_ids.keys() if self.ids.get(p) != self.target_ids.get(p)}
 
-        def differs(p):
-            return self.source_ids.get(p) != ids.get(p)
-
-        def report(file, line, name, add, stays):
-            add = [p for p in dict.fromkeys(add) if differs(p) and p not in picked]
-            if add and (file, name, add[-1]) not in seen:
-                seen.add((file, name, add[-1]))
-                out.append({"file": file, "line": line, "name": name, "add": add, "stays": stays})
-
-        for file in sorted(tree.files):
+    def broken(self):
+        """References that worked, or are new, and will not work in the result:
+        [{file, line, name, add, stays}]. `add` is the files that would repair it; it is
+        empty when the source has the same problem."""
+        changed, out, seen = self.changed(), [], set()
+        names = set().union(*(t.called(p) for p in changed for t in (self.target, self.tree)))
+        passing = [(p, t.module(p)) for t in (self.target, self.tree) for p in t.files
+                   if p.endswith((*PY, *JS)) and (t.module(p).stars or t.module(p).passes)]
+        before = -1
+        while len(names) != before:  # files that pass on what a changed file offers
+            before = len(names)
+            for p, m in passing:
+                if m.words() & names:
+                    names |= self.tree.called(p)
+        for file in sorted(self.files):
             if not file.endswith((*PY, *JS)):
                 continue
-            stays = file not in picked
-            for line, name, add in self._problems(tree, file, stays):
-                report(file, line, name, add + ([file] if stays else []), stays)
+            stays = file not in changed
+            if stays and not self.tree.module(file).words() & names:
+                continue
+            for line, name, add in self._problems(file, stays):
+                add = [p for p in dict.fromkeys(add) if self.source_ids.get(p) != self.ids.get(p)]
+                key = (file, name, add[-1] if add else None)
+                if key not in seen:
+                    seen.add(key)
+                    out.append({"file": file, "line": line, "name": name, "add": add, "stays": stays})
         return out
 
-    def _problems(self, tree, file, stays):
-        """(line, name, files in the source that have it) for everything this file needs and will not find."""
-        new, old, m = self.source, self.target, tree.module(file)
+    def _problems(self, file, stays):
+        """(line, name, files in the source that repair it) for everything this file will not find."""
+        tree, new, old = self.tree, self.source, self.target
+        m, was, theirs = tree.module(file), old.module(file), new.module(file)
+        had = set() if stays else {(k, x, n) for _, k, x, n in was.imports}
+        had_attributes = set() if stays else {a[1:] for a in was.attributes}
 
-        def worked(kind, module, name):
-            """For a file that stays: only report what the merge breaks, not what was broken before."""
-            if not stays:
-                return True
-            was = old.find(file, kind, module)
-            return bool(was) and (name is None or old.has(was, name) is True)
+        def worked(tree, kind, module, name):
+            place = tree.find(file, kind, module)
+            return bool(place) and (name is None or tree.has(place, name) is True)
 
-        for line, kind, module, name in m.imports:
-            here, there = tree.find(file, kind, module), new.find(file, kind, module)
-            if not here:
-                if there and worked(kind, module, None):
-                    yield line, name, [there if not there.endswith("/") else there + "__init__.py"]
-                elif stays and not there and worked(kind, module, None):
-                    yield line, name or _last(module), []
-            elif name and tree.has(here, name) is not True and not tree.module(here).failed:
-                if there and new.has(there, name) is True and worked(kind, module, name):
-                    yield line, name, new.chain(there, name)
-                elif stays and tree.has(here, name) is False and worked(kind, module, name):
-                    yield line, name, []
+        def own(uses, reference):
+            """The source repairs this file itself, when it deleted it or no longer makes the reference."""
+            return [file] if reference not in uses else []
 
-        for line, (module, level), sub, attribute in m.attributes:
-            base = new.find(file, "py", (module, level))
-            if sub is None:
-                there, spec = base, (module, level)
-            else:  # `from package import thing`, then `thing.attribute`: a module, or a class
-                spec = ((module + "." if module else "") + sub, level)
-                there = new.find(file, "py", spec) if base else None
-                if not there and base and not base.endswith("/"):
-                    mine, theirs = tree.module(base).classes.get(sub), new.module(base).classes.get(sub)
-                    if mine and theirs and attribute in theirs[0] and attribute not in mine[0]:
-                        parents = [tree.module(base).classes.get(b) for b in mine[1]]
-                        if not any(p and attribute in p[0] for p in parents) and not stays:
-                            yield line, f"{sub}.{attribute}", [base]
+        for line, *ref in m.imports:
+            kind, module, name = ref = tuple(ref)
+            here = tree.find(file, kind, module)
+            if here and (name is None or tree.module(here).failed or tree.has(here, name) is True):
+                continue
+            if (stays or ref in had) and not worked(old, *ref):
+                continue  # not caused by this release
+            there = new.find(file, kind, module)
+            if there and (not here and not there.endswith("/") or name and new.has(there, name) is True):
+                add = new.chain(there, name) if here or there.endswith("/") else [there]
+                yield line, name, add + (own({(k, x, n) for _, k, x, n in theirs.imports}, ref) if stays else [])
+            elif (stays or ref in had) and (not here or tree.has(here, name) is False):
+                yield line, name or _last(module), own({(k, x, n) for _, k, x, n in theirs.imports}, ref)
+
+        for line, *ref in m.attributes:
+            (module, level), sub, attribute = ref = tuple(ref)
+            spec = (module, level) if sub is None else ((module + "." if module else "") + sub, level)
+            here, there = tree.find(file, "py", spec), new.find(file, "py", spec)
+            before = stays or ref in had_attributes
+            if here and not here.endswith("/"):  # an attribute of a module
+                if tree.has(here, attribute) is True or before and not worked(old, "py", spec, attribute):
                     continue
-            if there and not there.endswith("/") and there in tree.files and new.has(there, attribute) is True \
-                    and tree.has(there, attribute) is not True and worked("py", spec, attribute):
-                yield line, attribute, new.chain(there, attribute)
+                if there and not there.endswith("/") and new.has(there, attribute) is True:
+                    yield line, attribute, new.chain(there, attribute)
+                elif before and tree.has(here, attribute) is False:
+                    yield line, attribute, own({a[1:] for a in theirs.attributes}, ref)
+            elif sub and not here and not there:  # an attribute of a class
+                places = [t.find(file, "py", (module, level)) for t in (tree, new, old)]
+                mine, next_, last = [t.module(p).classes.get(sub) if p and not p.endswith("/") else None
+                                     for t, p in zip((tree, new, old), places)]
+                if not mine or attribute in mine[0]:
+                    continue
+                parents = [tree.module(places[0]).classes.get(b) for b in mine[1]]
+                if any(p and attribute in p[0] for p in parents):
+                    continue
+                if next_ and attribute in next_[0] and not before:
+                    yield line, f"{sub}.{attribute}", [places[1]]
+                elif before and last and attribute in last[0] and all(p and not p[1] for p in parents):
+                    fix = [places[1]] if next_ and attribute in next_[0] else own({a[1:] for a in theirs.attributes}, ref)
+                    yield line, f"{sub}.{attribute}", fix
 
         for line, app, name in m.after:
             key = (app, name)
             if key not in tree.migrations and (not stays or key in old.migrations):
-                there = new.migrations.get(key)
-                if there or stays:
-                    yield line, f"{app}.{name}", [there] if there else []
+                if key in new.migrations:
+                    yield line, f"{app}.{name}", [new.migrations[key]]
+                elif key in old.migrations:
+                    yield line, f"{app}.{name}", own({a[1:] for a in theirs.after}, key)
 
         for name, line in m.loose.items():
-            if tree.has(file, name) is True:
+            before = stays or name in was.loose
+            if tree.has(file, name) is True or before and old.has(file, name) is not True:
                 continue
             sources = [new.find(file, *s) for t in (tree, new) for s in t.module(file).stars if s]
             there = next((s for s in sources if s and s in new.files and new.has(s, name) is True), None)
-            if there and (not stays or old.has(file, name) is True):
+            if there:
                 yield line, name, new.chain(there, name)
-            elif stays and old.has(file, name) is True and tree.has(file, name) is False:
-                yield line, name, []
+            elif before and tree.has(file, name) is False:
+                yield line, name, own(theirs.loose, name)
 
-    def repair(self, picked):
-        """The files to add until nothing is broken: {path: [the references that asked for it]}"""
-        picked, asked = set(picked), {}
-        first = found = self.broken(picked)
-        while found:
+    def repair(self):
+        """Take files from the source until that repairs nothing more.
+        Returns what was broken, {file to add: the references that asked for it}, and what stays broken."""
+        asked = {}
+        first = found = self.broken()
+        while True:
             more = {}
             for b in found:
                 for p in b["add"]:
                     more.setdefault(p, []).append(b)
+            if not more:
+                return first, asked, found
             asked.update(more)
-            picked |= set(more)
-            found = self.broken(picked)
-        return first, asked
+            self.take(more)
+            found = self.broken()
 
-    def settings(self, picked):
-        """Environment variables that the selected code reads and nothing in the target does."""
-        tree, _ = self.after(picked)
+    def settings(self):
+        """Environment variables that the released code reads and nothing in the target does."""
         reads = {v for t in self.target.files.values() if t for v in ENV_READ.findall(t)} | BUILT_IN
         out = {}
-        for p in sorted(picked):
+        for p in sorted(self.changed()):
             if p.endswith((*PY, *JS)) and not is_test(p):
-                for i, line in enumerate((tree.files.get(p) or "").split("\n"), 1):
+                for i, line in enumerate((self.files.get(p) or "").split("\n"), 1):
                     for v in ENV_READ.findall(line):
                         if v not in reads and v not in out:
-                            places = [q for q, t in tree.files.items()
+                            places = [q for q, t in self.files.items()
                                       if t and not q.endswith((*PY, *JS)) and ".env." not in q and re.search(rf"\b{v}\b", t)]
                             out[v] = {"name": v, "file": p, "line": i, "set": min(places, default=None)}
         return list(out.values())
@@ -509,35 +573,34 @@ def is_test(path):
     return re.search(r"(^|/)(tests?|__tests__|e2e|testing)/|[._-](test|spec)\.|(^|/)(test_|conftest)", path) is not None
 
 
-def run(target, source, target_ids, source_ids, picked):
-    check = Check(target, source, target_ids, source_ids)
-    picked = [p for p in picked if source_ids.get(p) != target_ids.get(p)]
-    first, asked = check.repair(picked)
-    files = []
-    for p, why in asked.items():
-        why = sorted(why, key=lambda b: (b["stays"], is_test(b["file"]), b["file"], b["line"]))
-        files.append({
-            "path": p,
-            "change": "del" if p not in source_ids else "add" if p not in target_ids else "mod",
-            "why": [{k: b[k] for k in ("file", "line", "name", "stays")} for b in why[:3]],
-            "references": len(why),
-            "direct": any(b in first for b in why),
-        })
-    files.sort(key=lambda f: (not f["direct"], -f["references"], f["path"]))
-
-    after, _ = check.after(picked)
+def run(check):
+    """Everything there is to say about check's result, ready for JSON."""
+    changed, after, settings = check.changed(), check.tree, check.settings()
     skipped = {}
-    for p in picked:
+    for p in changed:
         ending = os.path.splitext(p)[1].lower()
         if ending in OTHER_CODE:
             skipped[ending] = skipped.get(ending, 0) + 1
-    code = [p for p in picked if p in after.files and p.endswith((*PY, *JS))]
+    code = sorted(p for p in changed if p in after.files and p.endswith((*PY, *JS)))
     unclear = [p for p in code if after.module(p).failed]
+
+    first, asked, left = check.repair()
+    order = lambda b: (b["stays"], is_test(b["file"]), b["file"], b["line"])
+    show = lambda b: {k: b[k] for k in ("file", "line", "name", "stays")}
+    files = [{
+        "path": p,
+        "change": "del" if p not in check.source_ids else "add" if p not in check.target_ids else "mod",
+        "why": [show(b) for b in sorted(why, key=order)[:3]],
+        "references": len(why),
+        "direct": any(b in first for b in why),
+    } for p, why in asked.items()]
+    files.sort(key=lambda f: (not f["direct"], -f["references"], f["path"]))
     return {
         "broken": len(first),
         "files": files,
-        "settings": check.settings(picked),
-        "migrations": sorted(p for p in source_ids if p not in target_ids and p not in picked and p not in asked
+        "left": [show(b) for b in sorted(left, key=order)],
+        "settings": settings,
+        "migrations": sorted(p for p in check.source_ids if p not in check.target_ids and p not in check.ids
                              and MIGRATION.search(p) and not NOT_MIGRATION.search(p) and not is_test(p)),
         "checked": len(code) - len(unclear),
         "unclear": unclear,
@@ -559,7 +622,9 @@ def main():
                         texts[blob] = data.decode("utf-8-sig", "replace")
     target = {p: texts.get(i) for p, i in head["target"].items()}
     source = {p: texts.get(i) for p, i in head["source"].items()}
-    result = run(target, source, head["target"], head["source"], head["picked"])
+    check = Check(target, source, head["target"], head["source"])
+    check.take(head["picked"])
+    result = run(check)
     result["unread"] = [i for i in head["wanted"] if i not in got]
     sys.stdout.buffer.write(json.dumps(result).encode())
 

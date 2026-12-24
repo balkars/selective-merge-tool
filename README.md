@@ -71,7 +71,7 @@ For the first three it lists the files to add, with the line that needs each one
 
 It needs **Python 3.9 or newer** on the computer that runs the tool, with nothing to install. Without it, the panel says it couldn't check and everything else works. The code is read in memory and goes nowhere else, and the check skips real `.env` files.
 
-The check is in [`checks/forgotten.py`](checks/forgotten.py). Run its tests with `npm test` (or `python checks/test_forgotten.py` on Windows).
+The check is in [`checks/forgotten.py`](checks/forgotten.py). Run its tests with `npm test`.
 
 ---
 

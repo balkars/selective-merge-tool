@@ -24,6 +24,7 @@ function PRCreationScreen({
 
   const forgotten = window.useForgottenFiles(source, target, includedFiles);
   const missing = forgotten.result ? forgotten.result.files.length : 0;
+  const cannotFix = forgotten.result ? forgotten.result.left.length : 0;
   const protectedFiles = includedFiles.filter(f => /^(deploy|infra|env|\.github)\//.test(f.path)).length;
 
   const [creating, setCreating] = usePRState(false);
@@ -76,10 +77,13 @@ function PRCreationScreen({
     ...(missing
       ? [{ ok: "warn", label: `${missing} file${missing !== 1 ? "s" : ""} may be forgotten — see the top of this page` }]
       : []),
+    ...(cannotFix
+      ? [{ ok: "warn", label: `${cannotFix} reference${cannotFix !== 1 ? "s" : ""} would stay broken — see the top of this page` }]
+      : []),
     ...(includedFiles.some(f => f.path.includes("package.json"))
       ? [{ ok: "warn", label: "package.json modified — review lockfile changes before merging" }]
       : [])
-  ], [included.size, includedFiles, protectedFiles, missing, backupEnabled, target, backupName]);
+  ], [included.size, includedFiles, protectedFiles, missing, cannotFix, backupEnabled, target, backupName]);
 
   const displayedReviewers = reviewers || [];
 

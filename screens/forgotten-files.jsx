@@ -80,6 +80,7 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
   const [showAll, setShowAll] = useFFState(false);
   const { status, result: r, error, retry } = check;
   const files = r ? r.files : [];
+  const left = r ? r.left : [];
   const safe = files.filter(f => !f.protected);
   const shown = showAll ? files : files.slice(0, 6);
   const notRead = r ? Object.entries(r.skipped).map(([ending, n]) => plural(n, `${ending} file`)).join(", ") : "";
@@ -87,7 +88,7 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
   return (
     <div style={{
       background: "var(--surface)", borderRadius: "var(--r-md)", padding: 16,
-      border: `1px solid ${files.length ? "var(--amber)" : "var(--hairline)"}`,
+      border: `1px solid ${files.length || left.length ? "var(--amber)" : "var(--hairline)"}`,
       opacity: disabled ? 0.6 : 1, pointerEvents: disabled ? "none" : "auto",
     }}>
       <div className="aside-head" style={{ marginBottom: 12 }}>
@@ -112,7 +113,7 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <div style={{ flex: 1, fontSize: 13.5, color: "var(--ink)", lineHeight: 1.5 }}>
                 This PR would leave {plural(r.broken, "broken reference")} on {target}.
-                Adding {files.length === 1 ? "this file" : `these ${files.length} files`} fixes {r.broken === 1 ? "it" : "them"}.
+                Adding {files.length === 1 ? "this file" : `these ${files.length} files`} fixes {left.length ? "what can be fixed" : r.broken === 1 ? "it" : "them"}.
               </div>
               {safe.length > 1 && (
                 <button className="btn btn-primary btn-sm" onClick={() => onAdd(safe)}>
@@ -131,7 +132,15 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
           </>
         )}
 
-        {status === "done" && files.length === 0 && r.checked > 0 && r.unread === 0 && (
+        {status === "done" && left.length > 0 && (
+          <Fact warn>
+            {plural(left.length, "reference")} would stay broken on {target}, because {source} has the same problem:{" "}
+            <span className="mono">{left.slice(0, 3).map(b => `${b.file}:${b.line} (${b.name})`).join(", ")}</span>
+            {left.length > 3 && ` and ${left.length - 3} more`}. Fix {left.length === 1 ? "it" : "them"} on {source} first.
+          </Fact>
+        )}
+
+        {status === "done" && files.length === 0 && left.length === 0 && r.checked > 0 && r.unread === 0 && (
           <div style={{ display: "flex", gap: 10, fontSize: 12.5, color: "var(--ink-2)" }}>
             <Icon.CheckCircle size={14} style={{ color: "var(--green)", flexShrink: 0, marginTop: 2 }} />
             <span>No forgotten files. Everything {plural(r.checked, "selected file")} import{r.checked === 1 ? "s" : ""} from this repo will be on {target}.</span>
