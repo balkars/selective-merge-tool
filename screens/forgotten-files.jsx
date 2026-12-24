@@ -147,7 +147,7 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
           </div>
         )}
 
-        {status === "done" && r.checked === 0 && files.length === 0 && (
+        {status === "done" && r.checked === 0 && files.length === 0 && left.length === 0 && (
           <Fact>Nothing to check: this only reads Python, JavaScript and TypeScript.</Fact>
         )}
 

@@ -59,9 +59,9 @@ class Module:
 
 
     def words(self):
-        """Every word in its imports. A file can only be affected by files whose name is among them."""
+        """Every word that can name another file. A file is only affected by files whose name is among them."""
         if self._words is None:
-            out = {name for _, _, name in self.after}
+            out = {name for _, _, name in self.after} | {attribute for *_, attribute in self.attributes}
             for _, kind, module, name in self.imports:
                 parts = (module[0] or "").split(".") if kind == "py" else [module, *module.split("/")]
                 out.update(parts, [name], (re.sub(r"\.\w+$", "", x) for x in parts))
@@ -279,7 +279,8 @@ class Tree:
         out = {stem, re.sub(r"\.\w+$", "", name)}
         if stem in ("__init__", "index"):
             out.add(os.path.basename(folder))
-        return out | {short for _, short, real, star in self.aliases if real == folder and not star}
+        places = (folder, path, path[:-len(name)] + stem)
+        return out | {short for _, short, real, star in self.aliases if real in places and not star}
 
     def _aliases(self):
         """Import shortcuts from tsconfig.json, and the names of packages in this repo."""
