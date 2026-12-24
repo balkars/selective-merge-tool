@@ -71,6 +71,23 @@ For the first three it lists the files to add, with the line that needs each one
 
 It needs **Python 3.9 or newer** on the computer that runs the tool, with nothing to install. Without it, the panel says it couldn't check and everything else works. The code is read in memory and goes nowhere else, and the check skips real `.env` files.
 
+### Without Azure DevOps
+
+The same check runs on any Git repository, from the command line:
+
+```bash
+# files or folders, taken whole from uat
+python checks/gitcheck.py --into production --from uat --files src/pay src/tax.py
+
+# commits, as if you cherry-picked them
+python checks/gitcheck.py --into release/1.2 --from main --commits 4f2c1aa 9be0d13
+
+# a branch that already has the changes
+python checks/gitcheck.py --into release/1.2 --from main --result hotfix-refund
+```
+
+Add `--repo` for a repository in another folder and `--json` for other programs. It exits with 1 when something would break, so it can stop a pipeline. It changes nothing in the repository and uses no network. `--commits` needs Git 2.40 or newer.
+
 The check is in [`checks/forgotten.py`](checks/forgotten.py). Run its tests with `npm test`.
 
 ---
