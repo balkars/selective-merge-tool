@@ -68,6 +68,18 @@ class Forgotten(unittest.TestCase):
         result = check(target, source, {**target, "pay.py": "from tax import rate\ndef pay(): return rate\n"})
         self.assertEqual((paths(result), result["broken"], result["checked"]), (["tax.py"], 1, 1))
 
+    def test_file_that_stays_behind_is_found_through_a_shortcut(self):
+        config = '{"compilerOptions": {"paths": {"@utils": ["./src/utils.ts"], "@ui": ["./src/ui/main"]}}}'
+        target = {"tsconfig.json": config, "src/utils.ts": "export const old = 1", "src/ui/main.ts": "export const Old = 1",
+                  "a.ts": "import { old } from '@utils'", "b.ts": "import { Old } from '@ui'"}
+        source = {**target, "src/utils.ts": "export const fresh = 1", "src/ui/main.ts": "export const Fresh = 1", "a.ts": "", "b.ts": ""}
+        self.assertEqual(sorted(paths(check(target, source, ["src/utils.ts", "src/ui/main.ts"]))), ["a.ts", "b.ts"])
+
+    def test_module_used_through_its_package(self):
+        target = {"pkg/__init__.py": "", "pkg/mod.py": "x = 1\n", "job.py": "import pkg\npkg.mod.x\n"}
+        source = {"pkg/__init__.py": "", "job.py": "import pkg\n"}
+        self.assertEqual(paths(check(target, source, ["pkg/mod.py"])), ["job.py"])
+
     def test_what_was_already_broken_is_not_reported(self):
         target = {"util.py": "x = 1\n", "job.py": "from util import gone\n"}
         source = {"util.py": "x = 2\n", "job.py": "x = 3\n"}
