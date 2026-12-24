@@ -86,7 +86,7 @@ python checks/gitcheck.py --into release/1.2 --from main --commits 4f2c1aa 9be0d
 python checks/gitcheck.py --into release/1.2 --from main --result hotfix-refund
 ```
 
-Add `--repo` for a repository in another folder and `--json` for other programs. It exits with 1 when something would break, so it can stop a pipeline. It changes nothing in the repository and uses no network. `--commits` needs Git 2.40 or newer.
+Add `--repo` for a repository in another folder and `--json` for other programs. It exits with 1 when something would break and 2 when it can't tell, so it can stop a pipeline. It changes nothing in the repository and uses no network. `--commits` needs Git 2.40 or newer.
 
 The check is in [`checks/forgotten.py`](checks/forgotten.py). Run its tests with `npm test`.
 

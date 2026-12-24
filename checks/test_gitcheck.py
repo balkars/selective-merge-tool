@@ -29,6 +29,7 @@ class OnARealRepository(unittest.TestCase):
 
     def save(self, title, files):
         for name, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.folder.name, name)), exist_ok=True)
             with open(os.path.join(self.folder.name, name), "w", newline="\n") as f:
                 f.write(text)
         self.git("add", "-A")
@@ -37,6 +38,10 @@ class OnARealRepository(unittest.TestCase):
 
     def check(self, **how):
         return gitcheck.check(self.repo, "release", "main", **how)
+
+    def run_command(self, *args, repo=None):
+        r = subprocess.run([sys.executable, gitcheck.__file__, "--repo", repo or self.folder.name, "--into", "release", *args], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
 
     def test_files(self):
         a = self.check(files=["pay.py"])
@@ -52,6 +57,42 @@ class OnARealRepository(unittest.TestCase):
         a = self.check(commits=[self.same])
         self.assertEqual([c["files"] for c in a["conflicts"]], [["pay.py"]])
 
+        self.assertEqual(self.run_command("--from", "main", "--commits", self.same)[0], 2)
+
+    def test_merge_commit_is_all_it_merged(self):
+        self.git("checkout", "-q", "-b", "feature")
+        self.save("One", {"one.py": "from two import x\n"})
+        self.save("Two", {"two.py": "x = 1\n"})
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "feature")
+        a = self.check(commits=[self.git("rev-parse", "HEAD")])
+        self.assertEqual((a["checked"], a["broken"]), (2, 0))
+
+    def test_partial_clone_never_says_that_nothing_breaks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.git("config", "uploadpack.allowFilter", "true")
+            subprocess.run(["git", "clone", "-q", "--bare", "-o", "work", "--filter=blob:none", "file://" + self.folder.name.replace(os.sep, "/"), folder],
+                           check=True, capture_output=True)
+            here = len(os.listdir(os.path.join(folder, "objects", "pack")))
+            code, said = self.run_command("--from", "main", "--files", "pay.py", repo=folder)
+            self.assertEqual(code, 2)
+            self.assertIn("can't be read", said)
+            self.assertNotIn("Nothing breaks", said)
+            self.assertEqual(len(os.listdir(os.path.join(folder, "objects", "pack"))), here)  # it downloaded nothing
+
+    def test_from_a_subfolder(self):
+        self.save("Move", {"app/[id]/view.py": "from app.data import rows\n", "app/data.py": "rows = 1\n"})
+        repo = gitcheck.Repo(os.path.join(self.folder.name, "app"))
+        for name in ("app/[id]", "[id]/view.py"):
+            a = gitcheck.check(repo, "release", "main", files=[name])
+            self.assertEqual([(f["path"], f["commit"]["title"]) for f in a["files"]], [("app/data.py", "Move")])
+        repo.close()
+
+    def test_personal_git_settings(self):
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "color.ui", "always")
+        self.assertEqual(self.check(files=["pay.py"])["files"][0]["commit"]["title"], "Add the tax rate")
+
     def test_branch(self):
         self.git("checkout", "-q", "-b", "hotfix", "release")
         self.save("By hand", {"pay.py": "from tax import RATE\n"})
@@ -63,9 +104,7 @@ class OnARealRepository(unittest.TestCase):
         self.assertEqual(before, (self.git("count-objects"), self.git("status", "--porcelain"), self.git("for-each-ref")))
 
     def test_command(self):
-        def run(*args):
-            r = subprocess.run([sys.executable, gitcheck.__file__, "--repo", self.folder.name, "--into", "release", *args], capture_output=True, text=True)
-            return r.returncode, r.stdout + r.stderr
+        run = self.run_command
         code, said = run("--from", "main", "--files", "pay.py")
         self.assertEqual(code, 1)
         self.assertIn("RATE is used in pay.py:1", said)
