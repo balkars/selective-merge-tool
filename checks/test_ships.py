@@ -97,13 +97,43 @@ class Releases(unittest.TestCase):
         self.assertEqual(([c["title"] for c in a["changes"]], a["undoes"]), (["Two"], []))
 
     def test_the_same_fix_adapted_by_hand(self):
-        fix = self.save("Fix (#3)", {"pay.cs": "a\n\n\nb\n\n\nfixed\n"})
+        fix = self.save("Fix (#3)", {"pay.cs": "a\n\n\nb\n\n\nfixed\n"}, saved_by="GitHub")
         for message in (f"Fix\n\n(cherry picked from commit {fix})", "Fix (backport #3) (#4)"):
             self.git("checkout", "-q", "production")
             self.save(message, {"pay.cs": "a\n\n\nb\n\n\nfixed for " + str(len(message)) + "\n"})
             self.git("checkout", "-q", "uat")
             a = self.ask("pay.cs")
             self.assertEqual((a["undoes"], a["twice"], a["unexplained"]), ([], ["pay.cs"], []))
+
+    def test_a_work_item_number_does_not_hide_a_fix(self):
+        self.save("Refund button (#4512)", {"pay.cs": "A\n\n\nb\n\n\nc\n"})
+        self.git("checkout", "-q", "production")
+        self.save("Urgent fix, backport #4512", {"pay.cs": "a\n\n\nb\n\n\nfixed\n"})
+        self.git("checkout", "-q", "uat")
+        a = self.ask("pay.cs")
+        self.assertEqual((len(a["undoes"]), len(a["changes"]), a["twice"]), (1, 1, []))
+
+    def test_bitbucket_branch_called_feature_dev(self):
+        self.merge("feature/dev", "Merged in feature/dev (pull request #8)\n\nNew button", [("Merged PR 1: a", {"pay.cs": "1\n"})])
+        self.assertEqual(ships.Change("a", [], "", "", "", "Merged in feature/dev (pull request #8)").shared, False)
+        self.assertEqual(ships.Change("a", [], "", "", "", "Merge pull request #8 from team/dev").shared, True)
+
+    def test_clone_without_the_whole_history(self):
+        self.save("One (#1)", {"pay.cs": "1\n"})
+        self.save("Two (#2)", {"pay.cs": "2\n"})
+        self.save("Three (#3)", {"ui.js": "3\n"})
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "clone", "-q", "--bare", "--depth", "2", "--no-single-branch", "file://" + self.folder.name.replace(os.sep, "/"), folder],
+                           check=True, capture_output=True)
+            repo = gitrepo.Repo(folder)
+            a = ships.Ships(repo, "production", "uat").of(["pay.cs"])
+            self.assertEqual((a["incomplete"], len(a["changes"])), (True, 1))
+            repo.close()
+
+    def test_very_many_files(self):
+        self.save("Many (#1)", {f"src/a folder/file number {n}.cs": "x\n" for n in range(1500)})
+        a = self.ask(*(f"src/a folder/file number {n}.cs" for n in range(1500)))
+        self.assertEqual([(c["title"], len(c["files"])) for c in a["changes"]], [("Many", 1500)])
 
     def test_production_was_rolled_back(self):
         self.save("One (#1)", {"pay.cs": "1\n"})

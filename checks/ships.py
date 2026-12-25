@@ -47,9 +47,10 @@ class Change:
             m = pattern.match(self.title)
             if m:
                 self.number, self.title = int(m["n"]), title_below and below or m["t"]
-                self.shared = title_below and bool(SHARED_BRANCH.match(m["t"].split("/", 1)[-1]))
-                # "(#12)" at the end can also be a work item or an issue. GitHub signs its own merges.
-                self.is_pull_request = pattern is not PULL_REQUESTS[-1][0] or saved_by == "GitHub"
+                branch = m["t"].split("/", 1)[-1] if pattern is PULL_REQUESTS[0][0] else m["t"]  # GitHub puts the owner first
+                self.shared = title_below and bool(SHARED_BRANCH.match(branch))
+                # "(#12)" at the end can also be a work item or an issue. GitHub signs its own merges, GitLab writes "(!12)".
+                self.is_pull_request = pattern is not PULL_REQUESTS[-1][0] or saved_by == "GitHub" or first.rstrip().endswith(f"(!{self.number})")
                 return
         gitlab, branch = GITLAB.search(rest), BRANCH.match(self.title)
         if gitlab:
@@ -121,7 +122,7 @@ class History:
     def files(self, changes, paths=()):
         """{commit id: {path: (blob before, blob after)}}. A merge is compared with the branch it went into."""
         ask = "".join(" ".join([c.id, *c.parents[:1]]) + "\n" for c in changes)
-        limit = ["--", *paths] if paths and sum(map(len, paths)) < 20000 else []  # Windows allows about 32,000
+        limit = ["--", *paths] if paths and sum(len(p) + 3 for p in paths) < 15000 else []  # Windows allows about 32,000
         out, here = {}, None
         parts = iter(self.repo.git("diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--root", *limit, input=ask.encode()).split(b"\0"))
         for part in parts:
@@ -173,7 +174,7 @@ class Ships:
         into, source = repo.commit(into), repo.commit(source)
         self.target_ids, self.source_ids = repo.files(into), repo.files(source)
         self.coming, self.own = History(repo, source, into), History(repo, into, source)
-        self._numbers = {c.number for c in self.coming.commits.values()} - {None}
+        self._numbers = {c.number for c in self.coming.commits.values() if c.is_pull_request}
         self._looked, self._patches = {}, {}
         self.incomplete = repo.text("rev-parse", "--is-shallow-repository").strip() == "true"
 
@@ -217,7 +218,7 @@ class Ships:
                 copied = set().union(*(x[1].copy_of for x in undoes))
                 both = any(self._came_from_source(x[1]) and self._patch(x) not in same for x in undoes)
                 undoes = [x for x in undoes if self._patch(x) not in same and not self._came_from_source(x[1])]
-                brings = [x for x in brings if self._patch(x) not in same and x[1].number not in copied
+                brings = [x for x in brings if self._patch(x) not in same and not (x[1].is_pull_request and x[1].number in copied)
                           and not any(isinstance(i, str) and x[1].id.startswith(i) for i in copied)]
             gone = []  # a change and its undoing say nothing together. Newest first, so that undoing an undoing works.
             for x in brings:
@@ -229,7 +230,7 @@ class Ships:
 
     def _takes_back(self, revert, change):
         for i in revert.reverts:
-            if change.number == i if isinstance(i, int) else change.id.startswith(i):
+            if change.is_pull_request and change.number == i if isinstance(i, int) else change.id.startswith(i):
                 return True
             for merge, changes in self.coming.inside.items():  # it took back a whole merge
                 if change in changes and (self.coming.commits[merge].number == i if isinstance(i, int) else merge.startswith(i)):
