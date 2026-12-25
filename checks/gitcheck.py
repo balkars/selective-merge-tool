@@ -18,7 +18,7 @@ A merge commit in --commits counts as everything it merged, like `git cherry-pic
 
 Exit code: 0 nothing breaks, 1 something breaks, 2 it can't tell: a cherry-pick conflicts,
 or some files aren't on this computer.
-Needs Python 3.9 or newer. --commits also needs Git 2.40 or newer.
+Needs Python 3.9 or newer. --commits also needs Git 2.42 or newer.
 """
 import argparse
 import json
@@ -32,15 +32,18 @@ from ships import Ships
 
 def choose(repo, names, target_ids, source_ids):
     """The files that are in these files and folders and differ between the branches.
-    Names count from the top of the repository, or from the folder you are in."""
+    Names count from the folder you are in, or else from the top of the repository."""
     differ = {p for p in target_ids.keys() | source_ids.keys() if target_ids.get(p) != source_ids.get(p)}
     everything, picked, same = target_ids.keys() | source_ids.keys(), set(), []
     for given in names:
         name = given
         name = posixpath.normpath(name.replace("\\", "/") if os.sep == "\\" else name).strip("/")
-        for place in dict.fromkeys((name, posixpath.normpath(posixpath.join(repo.inside, name)))):
-            found = {p for p in everything if place == "." or p == place or p.startswith(place + "/")}
-            if found:
+        found = set()
+        for place in dict.fromkeys((posixpath.normpath(posixpath.join(repo.inside, name)), name)):
+            here = {p for p in everything if place == "." or p == place or p.startswith(place + "/")}
+            found = found or here
+            if here & differ:
+                found = here
                 break
         if not found:
             raise Problem(f"'{given}' is not on either branch")

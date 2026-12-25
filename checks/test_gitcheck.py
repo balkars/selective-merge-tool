@@ -134,6 +134,30 @@ class OnARealRepository(unittest.TestCase):
             self.assertEqual([(f["path"], f["commit"]["title"]) for f in a["files"]], [("app/data.py", "Move")])
         repo.close()
 
+        self.git("checkout", "-q", "release")
+        self.save("Same name", {"view.py": "x\n"})
+        self.git("checkout", "-q", "main")
+        self.save("Same name", {"view.py": "x\n", "app/view.py": "from app.data import rows\n"})  # the one at the top is no different
+        repo = gitcheck.Repo(os.path.join(self.folder.name, "app"))
+        self.assertEqual([f["path"] for f in gitcheck.check(repo, "release", "main", files=["view.py"])["files"]], ["app/data.py"])
+        repo.close()
+
+    def test_repository_with_longer_ids(self):
+        with tempfile.TemporaryDirectory() as folder:
+            git = lambda *a: subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *a],
+                                            check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main", "--object-format=sha256")
+            for name, text in (("a.py", ""), ("b.py", "x = 1\n"), ("a.py", "from b import x\n")):
+                with open(os.path.join(folder, name), "w") as f:
+                    f.write(text)
+                git("add", "-A")
+                git("commit", "-q", "-m", name)
+            git("branch", "release", "main~2")
+            repo = gitcheck.Repo(folder)
+            self.assertEqual([f["path"] for f in gitcheck.check(repo, "release", "main", commits=["main"])["files"]], ["b.py"])
+            self.assertEqual([f["path"] for f in gitcheck.check(repo, "release", "main", files=["a.py"])["files"]], ["b.py"])
+            repo.close()
+
     def test_personal_git_settings(self):
         self.git("config", "log.showSignature", "true")
         self.git("config", "color.ui", "always")
