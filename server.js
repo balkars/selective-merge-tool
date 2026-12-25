@@ -268,9 +268,21 @@ app.post('/api/publish', answer(async req => {
 }));
 
 // ─── Start ────────────────────────────────────────────────────
-app.listen(PORT, HOST, () => {
-  const { source, target } = settings();
-  console.log(`\n  Selective Merge Tool  http://localhost:${PORT}`);
-  if (!source || !target) console.log('  First run: open the page and choose a repository.\n');
-  else console.log(`  Source: ${repo.withoutSecrets(source)}\n  Target: ${repo.withoutSecrets(target)}\n`);
-});
+function start(port) {
+  const server = app.listen(port, HOST, () => {
+    const { source, target } = settings(), url = `http://localhost:${port}`;
+    console.log(`\n  Selective Merge Tool  ${url}`);
+    if (!source || !target) console.log('  First run: open the page and choose a repository.\n');
+    else console.log(`  Source: ${repo.withoutSecrets(source)}\n  Target: ${repo.withoutSecrets(target)}\n`);
+    if (process.argv.includes('--open')) {
+      const [command, ...args] = { win32: ['cmd', '/c', 'start', ''], darwin: ['open'] }[process.platform] || ['xdg-open'];
+      run(command, [...args, url]).catch(() => {}); // the address is on the screen too
+    }
+  });
+  server.on('error', e => {
+    if (e.code === 'EADDRINUSE' && !process.env.PORT && port < 3010) return start(port + 1);
+    console.error(e.code === 'EADDRINUSE' ? `Port ${port} is already in use. Set PORT to another number.` : e.message);
+    process.exit(1);
+  });
+}
+start(Number(PORT));

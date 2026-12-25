@@ -145,15 +145,15 @@ git clone https://github.com/balkars/selective-merge-tool.git
 cd selective-merge-tool
 npm install
 
-# start the server
-npm start
+# start it, and open it in your browser
+npm start -- --open
 # or, with auto-reload during development:
 npm run dev
 ```
 
-Then open **http://localhost:3000**.
+Or on Windows, double-click **`start.cmd`** instead: it installs, starts and opens the tool.
 
-The default port is `3000`; override it with the `PORT` environment variable.
+It runs at **http://localhost:3000**, or the next free port. Set the `PORT` environment variable to choose one.
 
 The tool only answers on your own computer, because it has no login, and it reads and pushes with your Git sign-in. To share it on a network you trust, set `HOST=0.0.0.0`.
 
