@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'merge tool ')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'merge tool ')));
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 Object.assign(process.env, {
   GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
