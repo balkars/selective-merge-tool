@@ -67,7 +67,7 @@ class Releases(unittest.TestCase):
         self.assertEqual([(c["number"], c["title"], c["who"], c["files"], c["missing"]) for c in a["changes"]], [
             (15, "New tax rules", ["Ravi"], ["pay.cs"], [{"path": "new/rates.cs", "change": "add"}, {"path": "tax.sql", "change": "mod"}]),
             (12, "Refund button", ["Asha"], ["pay.cs"], [])])
-        self.assertEqual((a["files"], a["undoes"], a["unexplained"], a["shallow"]), (1, [], [], False))
+        self.assertEqual((a["files"], a["undoes"], a["unexplained"], a["incomplete"]), (1, [], [], False))
 
     def test_what_an_earlier_release_took_is_not_listed_again(self):
         self.save("One (#1)", {"pay.cs": "A\n\n\nb\n\n\nc\n", "ui.js": "2\n"})
@@ -119,6 +119,45 @@ class Releases(unittest.TestCase):
         self.release("pay.cs")
         self.save("Four (#4)", {"pay.cs": "4\n"})
         self.assertEqual(self.ask("pay.cs")["undoes"], [])  # it has moved on since
+
+    def test_production_once_took_everything(self):
+        self.save("One (#1)", {"pay.cs": "1\n"})
+        self.git("checkout", "-q", "production")
+        self.git("merge", "-q", "--no-ff", "-m", "Merged PR 5: Release", "uat")
+        self.git("checkout", "-q", "uat")
+        self.save("Two (#2)", {"pay.cs": "2\n"})
+        a = self.ask("pay.cs")
+        self.assertEqual(([c["title"] for c in a["changes"]], a["undoes"]), (["Two"], []))
+
+    def test_a_change_that_was_taken_back_and_put_back(self):
+        one = self.save("One (#1)", {"pay.cs": "A\n\n\nb\n\n\nc\n"})
+        self.save("Two (#2)", {"pay.cs": "A\n\n\nB\n\n\nc\n"})
+        self.git("revert", "--no-edit", one)
+        self.git("revert", "--no-edit", "HEAD")
+        self.assertEqual(self.titles("pay.cs"), [("Two", 1, 0), ("One", 1, 0)])
+
+    def test_a_merge_that_was_taken_back(self):
+        self.merge("dev", "Merge branch 'dev' into uat", [("Merged PR 1: One", {"pay.cs": "A\n\n\nb\n\n\nc\n"}), ("Merged PR 2: Two", {"ui.js": "2\n"})])
+        self.save("Three (#3)", {"pay.cs": "A\n\n\nB\n\n\nc\n"})
+        self.git("checkout", "-q", "-b", "undo")
+        self.git("revert", "--no-edit", "-m", "1", "HEAD~1")
+        self.git("checkout", "-q", "uat")
+        self.git("merge", "-q", "--no-ff", "-m", "Merged PR 4: Take it back", "undo")
+        self.save("Five (#5)", {"pay.cs": "a\n\n\nB\n\n\nC\n"})
+        self.assertEqual(self.titles("pay.cs"), [("Five", 1, 0), ("Three", 1, 0)])
+
+    def test_clone_without_all_files_says_so(self):
+        fix = self.save("Fix (#3)", {"pay.cs": "a\n\n\nb\n\n\nfixed\n"})
+        self.save("Two (#2)", {"pay.cs": "a\n\n\nB\n\n\nfixed\n"})
+        self.git("checkout", "-q", "production")
+        self.git("cherry-pick", fix)
+        self.save("Other", {"pay.cs": "a\n\n\nb\nx\n\nfixed\n"})
+        self.git("config", "uploadpack.allowFilter", "true")
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "clone", "-q", "--bare", "--filter=blob:none", "file://" + self.folder.name.replace(os.sep, "/"), folder], check=True, capture_output=True)
+            repo = gitrepo.Repo(folder)
+            self.assertTrue(ships.Ships(repo, "production", "uat").of(["pay.cs"])["incomplete"])
+            repo.close()
 
     def test_a_change_that_was_taken_back(self):
         one = self.save("One (#1)", {"pay.cs": "A\n\n\nb\n\n\nc\n", "ui.js": "2\n"})

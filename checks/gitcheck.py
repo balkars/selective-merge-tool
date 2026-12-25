@@ -97,8 +97,8 @@ def say(a, into, source):
             print(f"  and {len(s['changes']) - 30} more")
         if s["twice"]:
             print(f"  Fixed on both branches in different words, and {source}'s version would ship: {', '.join(s['twice'][:3])}")
-        if s["shallow"]:
-            print("  This clone doesn't have the whole history, so this list may be incomplete.")
+        if s["incomplete"]:
+            print("  ! This clone doesn't have the whole history, so this list may be wrong in places. Use a full clone to be sure.")
         if s["unexplained"]:
             print(f"  The history doesn't explain why these differ: {', '.join(s['unexplained'][:3])}")
         print()

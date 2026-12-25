@@ -20,7 +20,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gitrepo import Problem, Repo  # noqa: E402
 
-NOTHING = "0" * 40
 # How each host writes a merged pull request: (pattern on the first line, does the title come from the next line)
 PULL_REQUESTS = [
     (re.compile(r"^Merge pull request #(?P<n>\d+) from (?P<t>\S+)"), True),                # GitHub
@@ -73,6 +72,7 @@ class History:
                 self.commits[id] = Change(id, parents.split(), when, who, saved_by, message)
         # Oldest first: "by" one change, "open" and "close" a merge of many, or "back" when the other branch was merged in.
         self._seen, self._steps = set(), []
+        self.inside = {}  # a merge of many: {its commit id: the changes it brought}
         self._walk(tip)
         self.changes = [c for step, c in self._steps if step == "by"]
 
@@ -88,8 +88,10 @@ class History:
             came_with = list(self._line(c.parents[1])) if len(c.parents) > 1 else []
             if came_with and (c.shared or any(x.is_pull_request for x in came_with)):  # many changes: name each one
                 self._steps.append(("open", c))
+                start = len(self._steps)
                 for p in c.parents[1:]:
                     self._walk(p)
+                self.inside[c.id] = [x for step, x in self._steps[start:] if step == "by"]
                 self._steps.append(("close", c))
                 continue
             if len(c.parents) > 1 and not any(p in self.commits for p in c.parents[1:]):  # nothing that the other branch lacks
@@ -97,8 +99,10 @@ class History:
                 continue
             if came_with:  # one change, made in several commits
                 self._gather(c)
-                if len(came_with) == 1 and not c.number:
-                    c.title = came_with[0].title
+                if len(came_with) == 1:
+                    c.reverts |= came_with[0].reverts
+                    if not c.number:
+                        c.title = came_with[0].title
             self._steps.append(("by", c))
 
     def _gather(self, change):
@@ -129,7 +133,7 @@ class History:
             _, new_mode, old, new, _ = part[1:].decode().split()
             path = next(parts).decode("utf-8", "surrogateescape")
             if old != new and new_mode != "160000":  # not a change of rights, not a submodule
-                here[path] = tuple(None if b == NOTHING else b for b in (old, new))
+                here[path] = tuple(b if b.strip("0") else None for b in (old, new))
         return out
 
     def load(self, paths):
@@ -171,6 +175,7 @@ class Ships:
         self.coming, self.own = History(repo, source, into), History(repo, into, source)
         self._numbers = {c.number for c in self.coming.commits.values()} - {None}
         self._looked, self._patches = {}, {}
+        self.incomplete = repo.text("rev-parse", "--is-shallow-repository").strip() == "true"
 
     def look(self, path):
         """(changes that this file brings, changes on the target that it undoes, is one fix on both in different words)"""
@@ -197,8 +202,8 @@ class Ships:
                 for i, x in enumerate(coming):
                     if x[0] == "is":
                         place.setdefault(x[1], i)
-                last = next(x for x in own if x[0] == "by")
-                if last[3] == then and place.get(last[2], len(coming)) < place.get(then, 0):
+                last = next((x for x in own if x[0] == "by"), None)  # none when it only ever merged the source
+                if last and last[3] == then and place.get(last[2], len(coming)) < place.get(then, 0):
                     undoes.append(last)
             brings, both = [], False
             if now != shared:
@@ -210,17 +215,26 @@ class Ships:
             if undoes:  # leave out what was made on both branches
                 same = {self._patch(x) for x in undoes} & {self._patch(x) for x in brings} - {None}
                 copied = set().union(*(x[1].copy_of for x in undoes))
-                both = any(self._came_from_source(x[1]) for x in undoes)
+                both = any(self._came_from_source(x[1]) and self._patch(x) not in same for x in undoes)
                 undoes = [x for x in undoes if self._patch(x) not in same and not self._came_from_source(x[1])]
                 brings = [x for x in brings if self._patch(x) not in same and x[1].number not in copied
                           and not any(isinstance(i, str) and x[1].id.startswith(i) for i in copied)]
-            for x in list(brings):  # a change and its undoing say nothing together
-                for y in brings:
-                    if any(y[1].number == i if isinstance(i, int) else y[1].id.startswith(i) for i in x[1].reverts):
-                        brings = [z for z in brings if z is not x and z is not y]
-                        break
+            gone = []  # a change and its undoing say nothing together. Newest first, so that undoing an undoing works.
+            for x in brings:
+                undone = [y for y in brings if x not in gone and y not in gone and self._takes_back(x[1], y[1])]
+                gone += [x, *undone] if undone else []
+            brings = [x for x in brings if x not in gone]
             self._looked[path] = [x[1] for x in brings], [x[1] for x in undoes], both
         return self._looked[path]
+
+    def _takes_back(self, revert, change):
+        for i in revert.reverts:
+            if change.number == i if isinstance(i, int) else change.id.startswith(i):
+                return True
+            for merge, changes in self.coming.inside.items():  # it took back a whole merge
+                if change in changes and (self.coming.commits[merge].number == i if isinstance(i, int) else merge.startswith(i)):
+                    return True
+        return False
 
     def _came_from_source(self, change):
         return any(i in self._numbers if isinstance(i, int) else any(c.startswith(i) for c in self.coming.commits)
@@ -236,8 +250,8 @@ class Ships:
                 diff = self.repo.git("diff", "-U0", "--no-ext-diff", "--no-textconv", *key).split(b"\n")
                 lines = [x.rstrip() for x in diff if x[:1] in (b"+", b"-") and x[:4] not in (b"+++ ", b"--- ")]
                 self._patches[key] = hashlib.sha1(b"\n".join(lines)).hexdigest() if lines else None
-            except Problem:
-                self._patches[key] = None
+            except Problem:  # a partial clone doesn't have these versions, so a shared fix can look like two
+                self._patches[key], self.incomplete = None, True
         return self._patches[key]
 
     def differs(self, path):
@@ -272,7 +286,7 @@ class Ships:
         changes.sort(key=lambda c: (not c["missing"], -len(c["files"])))
         undo = [{**about(c), "files": inside} for c, inside in newest(undone)]
         return {"files": len(picked), "changes": changes, "undoes": undo, "twice": twice, "unexplained": unexplained,
-                "shallow": self.repo.text("rev-parse", "--is-shallow-repository").strip() == "true"}
+                "incomplete": self.incomplete}
 
 
 def about(c):
