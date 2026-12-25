@@ -42,7 +42,8 @@ class Repo:
         self._scratch = tempfile.TemporaryDirectory(prefix="gitcheck-", ignore_cleanup_errors=True) \
             if sys.version_info >= (3, 10) else tempfile.TemporaryDirectory(prefix="gitcheck-")
         objects = os.path.join(self.path, self.text("rev-parse", "--git-path", "objects").rstrip("\n"))
-        self.git("init", "--quiet", "--bare", "--template=", self._scratch.name)
+        ids = self.text("rev-parse", "--show-object-format").strip()  # sha1, or sha256 in some newer repositories
+        self.git("init", "--quiet", "--bare", "--template=", "--object-format=" + ids, self._scratch.name)
         also = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
         self._trial = {**OFFLINE, **NOBODY, **also, "GIT_DIR": self._scratch.name, "GIT_CONFIG_NOSYSTEM": "1",
                        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
@@ -144,6 +145,8 @@ class Repo:
             found = self.text("log", "--reverse", "--no-merges", "-z", "--format=%H%x09%s", *search, f"{into}..{source}", "--", path).split("\0")
             for line in [x for x in found if x][:30]:
                 commit, title = line.split("\t", 1)
+                if word and not self.text("rev-parse", "--verify", "--quiet", commit + "^", ok=(0, 1)):
+                    return None  # the history was cut off here, so it may have been there before
                 if not word or self._mentions(word, commit, path) and not self._mentions(word, commit + "^", path):
                     return [commit[:8], title]
         except Problem:
