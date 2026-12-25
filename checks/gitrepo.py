@@ -15,7 +15,11 @@ NEVER = re.compile(r"(^|/)(node_modules|bower_components|dist|vendor|locales?|\.
 
 # Personal settings that would change what Git prints.
 PLAIN = ["-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "log.follow=false", "-c", "core.quotePath=false"]
-OFFLINE = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
+# These would point Git at another repository than the one it is asked about. Hooks set some of them.
+ELSEWHERE = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"}
+HERE = {k: v for k, v in os.environ.items() if k not in ELSEWHERE}
+OFFLINE = {**HERE, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
 NOBODY = {f"GIT_{who}_{what}": "check" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
 
 
@@ -30,19 +34,23 @@ class Repo:
         self.missing = set()  # blobs that a partial clone doesn't have
         self._scratch = None
         if online:  # our own copy, which may download the few files it needs
-            self.env = os.environ
+            self.env = HERE
             return
         # A partial clone downloads what it lacks. Before Git 2.45 the only way to stop that is per remote.
         remotes = self.text("config", "--get-regexp", r"^remote\..*\.promisor$", ok=(0, 1)).splitlines()
         self._options = PLAIN + [x for r in remotes for x in ("-c", r.rsplit(" ", 1)[0] + "=false")]
         self.inside = self.text("rev-parse", "--show-prefix").strip()  # the subfolder it was started in
         self.path = self.text("rev-parse", "--show-toplevel", ok=(0, 128)).rstrip("\n") or path
-        # Trying a cherry-pick makes new Git objects. Keep them out of the repository.
+        # Trying a cherry-pick makes new Git objects. They go into an empty repository of our own. It also has none of
+        # the settings of this one or of the person, so Git can't start a merge program that they name.
         self._scratch = tempfile.TemporaryDirectory(prefix="gitcheck-", ignore_cleanup_errors=True) \
             if sys.version_info >= (3, 10) else tempfile.TemporaryDirectory(prefix="gitcheck-")
         objects = os.path.join(self.path, self.text("rev-parse", "--git-path", "objects").rstrip("\n"))
-        self.env = {**OFFLINE, **NOBODY, "GIT_OBJECT_DIRECTORY": self._scratch.name,
-                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
+        self.git("init", "--quiet", "--bare", "--template=", self._scratch.name)
+        also = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
+        self._trial = {**OFFLINE, **NOBODY, **also, "GIT_DIR": self._scratch.name, "GIT_CONFIG_NOSYSTEM": "1",
+                       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
+        self.env = {**OFFLINE, **also, "GIT_OBJECT_DIRECTORY": os.path.join(self._scratch.name, "objects")}
 
     def close(self):
         self._stop_reading()
@@ -62,9 +70,9 @@ class Repo:
     def _command(self, *args):
         return ["git", "--literal-pathspecs", *self._options, "-C", self.path, *args]
 
-    def git(self, *args, ok=(0,), input=None):
+    def git(self, *args, ok=(0,), env=None, input=None):
         try:
-            r = subprocess.run(self._command(*args), capture_output=True, env=self.env, input=input)
+            r = subprocess.run(self._command(*args), capture_output=True, env=env or self.env, input=input)
         except FileNotFoundError:
             raise Problem("Git is not installed, or not on the PATH")
         if r.returncode not in ok:
@@ -119,23 +127,34 @@ class Repo:
         """What cherry-picking would give, without touching the working folder: (commit, [(commit, conflicting files)])
         A merge commit counts as everything it merged, like `git cherry-pick -m 1`."""
         base, conflicts = onto, []
+        trial = {**self._trial, "GIT_ATTR_SOURCE": onto}  # keeps rules such as merge=union for a changelog
+        no_rules = ("-c", "core.attributesFile=" + os.devnull)
         for c in commits:
             parents = self.git("rev-list", "--parents", "-n", "1", c).decode().split()[1:]
             if not parents:
                 raise Problem(f"{c[:8]} is the first commit of the repository, so it can't be cherry-picked")
-            out = self.git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", f"--merge-base={parents[0]}", base, c, ok=(0, 1))
+            out = self.git(*no_rules, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", f"--merge-base={parents[0]}", base, c, ok=(0, 1), env=trial)
             tree, *files = [x.decode("utf-8", "surrogateescape") for x in out.split(b"\0") if x]
             if files:
                 conflicts.append((c, files))
-            base = self.git("commit-tree", tree, "-p", base, "-m", "check").decode().strip()  # the next one starts here
+            base = self.git("commit-tree", tree, "-p", base, "-m", "check", env=trial).decode().strip()  # the next one starts here
         return base, conflicts
 
     def brought_by(self, name, path, into, source):
         """The first commit on the source branch that put this name into this file, if the history is here."""
-        word = name.split(".")[-1] if name else None
-        search = ["-S", word] if word else ["--diff-filter=A"]
+        word = re.escape(name.split(".")[-1]) if name else None
+        # Git finds the commits that could be it. Whether the name really came in is checked on the files.
+        search = ["--pickaxe-regex", "-S", word] if word else ["--diff-filter=A"]
         try:
-            found = self.git("log", "--reverse", "--format=%h%x09%s", *search, f"{into}..{source}", "--", path).decode("utf-8", "replace").split("\n")
+            found = self.text("log", "--reverse", "--no-merges", "-z", "--format=%H%x09%s", *search, f"{into}..{source}", "--", path).split("\0")
+            for line in [x for x in found if x][:30]:
+                commit, title = line.split("\t", 1)
+                if not word or self._mentions(word, commit, path) and not self._mentions(word, commit + "^", path):
+                    return [commit[:8], title]
         except Problem:
-            return None
-        return found[0].split("\t", 1) if found[0] else None
+            pass
+        return None
+
+    def _mentions(self, word, commit, path):
+        text = self.text("show", f"{commit}:{path}", ok=(0, 128))
+        return re.search(rf"(?<![\w$]){word}(?![\w$])", text) is not None

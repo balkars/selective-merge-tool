@@ -34,36 +34,43 @@ def choose(repo, names, target_ids, source_ids):
     """The files that are in these files and folders and differ between the branches.
     Names count from the top of the repository, or from the folder you are in."""
     differ = {p for p in target_ids.keys() | source_ids.keys() if target_ids.get(p) != source_ids.get(p)}
-    picked = set()
-    for name in names:
+    everything, picked, same = target_ids.keys() | source_ids.keys(), set(), []
+    for given in names:
+        name = given
         name = posixpath.normpath(name.replace("\\", "/") if os.sep == "\\" else name).strip("/")
         for place in dict.fromkeys((name, posixpath.normpath(posixpath.join(repo.inside, name)))):
-            found = {p for p in differ if place == "." or p == place or p.startswith(place + "/")}
+            found = {p for p in everything if place == "." or p == place or p.startswith(place + "/")}
             if found:
                 break
-        picked |= found
+        if not found:
+            raise Problem(f"'{given}' is not on either branch")
+        if not found & differ:
+            same.append(given)
+        picked |= found & differ
     if not picked:
-        raise Problem("those files are the same on both branches, or don't exist")
-    return picked
+        raise Problem("those files are the same on both branches")
+    return picked, same
 
 
 def check(repo, into, source, result=None, files=(), commits=()):
     into, source = repo.commit(into), repo.commit(source)
     target_ids, source_ids, conflicts = repo.files(into), repo.files(source), []
+    result_ids, same = {}, []
     c = forgotten.Check(repo.load(target_ids), repo.load(source_ids), target_ids, source_ids)
     if files:
-        picked = choose(repo, files, target_ids, source_ids)
+        picked, same = choose(repo, files, target_ids, source_ids)
         c.take(picked)
     else:
         if commits:
             tree, conflicts = repo.cherry_pick(into, [repo.commit(x) for x in commits])
         else:
             tree = repo.commit(result)
-        ids = repo.files(tree)
-        c.use({**repo.load(ids), **{f: None for _, stuck in conflicts for f in stuck if f in ids}}, ids)
+        result_ids = repo.files(tree)
+        c.use({**repo.load(result_ids), **{f: None for _, stuck in conflicts for f in stuck if f in result_ids}}, result_ids)
     answer = forgotten.run(c)
     answer["ships"] = Ships(repo, into, source).of(picked) if files else None
-    answer["unread"] = sorted(p for p, b in {**target_ids, **source_ids}.items() if b in repo.missing)
+    answer["same"] = same
+    answer["unread"] = sorted({p for ids in (target_ids, source_ids, result_ids) for p, b in ids.items() if b in repo.missing})
     answer["conflicts"] = [{"commit": x[:8], "files": f} for x, f in conflicts]
     for f in answer["files"][:30]:
         if f["change"] != "del":
@@ -90,6 +97,8 @@ def say(a, into, source):
         print()
     for x in a["conflicts"]:
         print(f"! Cherry-picking {x['commit']} conflicts in {', '.join(x['files'][:4])}. Those files can't be judged until the conflict is solved.")
+    if a["same"]:
+        print(f"Already the same on both branches: {', '.join(a['same'][:5])}")
     if a["unread"]:
         print(f"! {many(len(a['unread']), 'file')} can't be read, because this clone doesn't have them all, such as {a['unread'][0]}. Use a full clone to be sure.")
     if not a["broken"] and (a["conflicts"] or a["unread"]):
@@ -116,6 +125,8 @@ def say(a, into, source):
         print("\nNew settings the code reads:")
         for v in a["settings"]:
             print(f"  {v['name']} in {v['file']}:{v['line']}" + (f", set in {v['set']}" if v["set"] else ", not in any config file"))
+    if a["migrations"]:
+        print(f"\n{many(len(a['migrations']), 'new database migration')} on {source} not included: " + ", ".join(a["migrations"][:5]))
     if a["skipped"]:
         print("\nNot checked: " + ", ".join(f"{many(n, ending + ' file')}" for ending, n in sorted(a["skipped"].items())))
     if a["unclear"]:
