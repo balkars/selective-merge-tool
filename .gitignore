@@ -20,3 +20,9 @@ Thumbs.db
 .claude/settings.local.json
 screenshots/01-branches.png
 screenshots/
+
+# Python
+__pycache__/
+
+# History for the "what else would ship?" check
+.cache/
