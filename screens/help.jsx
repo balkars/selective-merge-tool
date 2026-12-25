@@ -6,8 +6,10 @@ const { useState: useHelpState } = window.React;
 const HELP_SECTIONS = [
   { id: "overview",  label: "Overview" },
   { id: "run",       label: "Running the app" },
-  { id: "connect",   label: "Connecting Azure DevOps" },
+  { id: "connect",   label: "Choosing a repository" },
   { id: "workflow",  label: "The merge workflow" },
+  { id: "ships",     label: "What else would ship" },
+  { id: "forgotten", label: "Forgotten files" },
   { id: "verify",    label: "Verifying changes" },
   { id: "notes",     label: "Notes & safety" },
 ];
@@ -62,9 +64,8 @@ function Step({ n, children }) {
   );
 }
 
-function HelpScreen({ onClose, settings }) {
+function HelpScreen({ onClose }) {
   const [active, setActive] = useHelpState("overview");
-  const orgName = (settings?.org || "").replace(/^https?:\/\/dev\.azure\.com\//, "").replace(/\/$/, "");
 
   const scrollTo = (id) => {
     setActive(id);
@@ -91,7 +92,7 @@ function HelpScreen({ onClose, settings }) {
             Selective Merge Tool — Wiki
           </div>
           <div style={{ fontSize: 12, color: "var(--muted)" }}>
-            How to run, connect, and use the tool
+            How to run and use the tool
           </div>
         </div>
         <button className="btn btn-ghost btn-sm" onClick={onClose} style={{ height: 28 }}>
@@ -135,19 +136,20 @@ function HelpScreen({ onClose, settings }) {
               <p style={{ margin: "0 0 10px" }}>
                 This replaces the manual workflow of keeping two local checkouts and hand-copying
                 folders. You pick folders, review a side-by-side diff of exactly what differs between
-                the branches, then it creates a working branch, pushes the selected files in one
-                commit, and opens a Pull Request into the target.
+                the branches, then it pushes the selected files as one commit on a new branch, ready
+                for a pull request into the target.
               </p>
               <p style={{ margin: 0 }}>
-                It is <strong>deterministic code</strong> — no AI/LLM is involved at runtime. It only
-                talks to the Azure DevOps REST API.
+                It is <strong>deterministic code</strong>, with no AI. It only uses Git, so it works
+                with every host: GitHub, GitLab, Bitbucket, AWS CodeCommit, Azure DevOps, your own
+                server, or no server at all.
               </p>
             </HelpSection>
           </div>
 
           <div id="help-run">
             <HelpSection title="Running the app">
-              <p style={{ margin: "0 0 10px" }}>You need <strong>Node.js</strong> installed. From the project folder:</p>
+              <p style={{ margin: "0 0 10px" }}>You need <strong>Node.js</strong> and <strong>Git</strong> installed. From the project folder:</p>
               <Step n={1}>
                 Install dependencies (first time only):
                 <CodeBlock>npm install</CodeBlock>
@@ -160,40 +162,29 @@ function HelpScreen({ onClose, settings }) {
                 Open the app in your browser at <Kbd>http://localhost:3000</Kbd>
               </Step>
               <p style={{ margin: "10px 0 0", color: "var(--muted)" }}>
-                The server (<span className="mono">server.js</span>) is an Express app that proxies
-                Azure DevOps and serves the UI. Default port is <span className="mono">3000</span>;
+                The server runs Git on this computer and serves these pages. The default port is <span className="mono">3000</span>;
                 override with a <span className="mono">PORT</span> environment variable.
               </p>
             </HelpSection>
           </div>
 
           <div id="help-connect">
-            <HelpSection title="Connecting to Azure DevOps">
+            <HelpSection title="Choosing a repository">
               <p style={{ margin: "0 0 10px" }}>
-                On first run you'll see the connection screen (later reachable via{" "}
-                <span style={{ color: "var(--ink)" }}>Settings</span>). Fill in:
+                Enter one of these, or pick one that was found next to this tool. You can change it later
+                with <span style={{ color: "var(--ink)" }}>Repository</span> at the top.
               </p>
               <ul style={{ margin: "0 0 10px", paddingLeft: 18 }}>
-                <li><strong>Organization URL</strong> — just <span className="mono">https://dev.azure.com/&lt;org&gt;</span> (do <em>not</em> include the project).</li>
-                <li><strong>Project</strong> — the Azure DevOps project name.</li>
-                <li><strong>Repository</strong> — the Git repo name.</li>
-                <li><strong>Personal Access Token (PAT)</strong> — with these scopes:
-                  <ul style={{ marginTop: 4, paddingLeft: 18 }}>
-                    <li><span className="mono">Code</span> → Read &amp; Write</li>
-                    <li><span className="mono">Pull Request</span> → Read &amp; Write</li>
-                  </ul>
-                </li>
+                <li><strong>A folder</strong> on this computer, such as <span className="mono">D:\\code\\my-app</span>. This is the fastest. It fetches from the host first, like <span className="mono">git fetch</span>.</li>
+                <li><strong>A Git address</strong>, such as <span className="mono">https://github.com/you/my-app.git</span> or <span className="mono">git@gitlab.com:you/my-app.git</span>. The first time, it downloads the history into the <span className="mono">.cache</span> folder of this tool.</li>
               </ul>
-              <p style={{ margin: "0 0 6px" }}>
-                Click <strong>Test connection</strong>, then <strong>Save</strong>. Credentials are
-                written to a local <span className="mono">.env</span> file and are never sent anywhere
-                except the Azure REST API over HTTPS.
+              <p style={{ margin: "0 0 10px" }}>
+                It signs in the way Git does on this computer, so there is no token to create. If Git can't
+                sign in, run <span className="mono">git fetch</span> in that folder once in a terminal, and try again.
               </p>
-              {orgName && (
-                <p style={{ margin: "8px 0 0", color: "var(--green)", fontSize: 12 }}>
-                  Currently connected to <span className="mono">dev.azure.com/{orgName}</span>.
-                </p>
-              )}
+              <p style={{ margin: 0 }}>
+                The branch to merge into can also be in another repository, even on another host.
+              </p>
             </HelpSection>
           </div>
 
@@ -214,15 +205,50 @@ function HelpScreen({ onClose, settings }) {
                 (incoming). Uncheck any file to leave it out of the PR.
               </Step>
               <Step n={4}>
-                <strong>Create PR</strong> — set the title, description, and reviewers. The tool
-                creates the working branch off the target tip, pushes the selected files in a single
-                commit, and opens the Pull Request. A success screen links you to it.
+                <strong>Create PR</strong> — see what else would ship and whether a file was forgotten, then set
+                the title and description. The tool pushes the selected files as one commit on a new branch.
+                The last screen links to your host's page for a new pull request, with both branches filled in.
+                There you choose the reviewers.
               </Step>
             </HelpSection>
           </div>
 
+          <div id="help-ships">
+            <HelpSection title="What else would ship?">
+              <p style={{ margin: "0 0 10px" }}>
+                A file is released whole, with every change in it. When you open <strong>Create PR</strong>,
+                the tool reads the Git history and lists the changes your files carry, who made them, and
+                which are only partly in the PR. It warns you when the PR would undo a change that only the
+                target branch has.
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                <li>It works for every language, because it reads history and not code.</li>
+                <li>"1 of 4 files" means that the rest of that change stays behind. Open it to see which files, and add them if they are yours.</li>
+                <li>It only advises. You can push the branch whatever it finds.</li>
+                <li>It needs Python 3.9 or newer on the computer that runs the tool. Without it, the panel says it couldn't check.</li>
+              </ul>
+            </HelpSection>
+          </div>
+
+          <div id="help-forgotten">
+            <HelpSection title="Did you forget a file?">
+              <p style={{ margin: "0 0 10px" }}>
+                When you open <strong>Create PR</strong>, the tool checks that the files you picked
+                will work on the target branch. It lists files you left behind, with the line that
+                needs each one, and <strong>Add</strong> puts them in the PR. It also points out new
+                settings the code reads and new database migrations that aren't in the PR.
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                <li>It reads Python, JavaScript and TypeScript. Other files, such as C# and SQL, are listed as not checked.</li>
+                <li>It follows imports. It doesn't run the code or judge its logic, so still test the PR.</li>
+                <li>It only advises. You can push the branch whatever it finds.</li>
+                <li>It needs Python 3.9 or newer on the computer that runs the tool. Without it, the panel says it couldn't check.</li>
+              </ul>
+            </HelpSection>
+          </div>
+
           <div id="help-verify">
-            <HelpSection title="Verifying changes against Azure DevOps">
+            <HelpSection title="Verifying changes">
               <p style={{ margin: "0 0 10px" }}>
                 In the Diff step, each file's header shows a <strong>commit badge</strong> (e.g.{" "}
                 <span className="mono" style={{ color: "var(--blue)" }}>43c7044</span>). This is the
@@ -230,7 +256,7 @@ function HelpScreen({ onClose, settings }) {
               </p>
               <ul style={{ margin: 0, paddingLeft: 18 }}>
                 <li><strong>Hover</strong> the badge to see the commit message, author, and date.</li>
-                <li><strong>Click</strong> it to open that commit directly in Azure DevOps and verify the change at the source.</li>
+                <li><strong>Click</strong> it to open that commit where the repository is hosted.</li>
               </ul>
             </HelpSection>
           </div>
@@ -238,9 +264,10 @@ function HelpScreen({ onClose, settings }) {
           <div id="help-notes">
             <HelpSection title="Notes & safety">
               <ul style={{ margin: 0, paddingLeft: 18 }}>
-                <li>Nothing is pushed until you reach the final step and create the PR — the diff review is read-only.</li>
-                <li>The tool never force-pushes and never touches the target branch directly; it always goes through a new working branch + PR.</li>
-                <li>Your PAT lives only in the local <span className="mono">.env</span> file. Treat it like a password — rotate it in Azure DevOps if it's ever exposed.</li>
+                <li>Nothing is pushed until the last button. Everything before it only reads.</li>
+                <li>It never overwrites a branch and never touches the target branch. It only adds a new branch, and a backup branch if you want one.</li>
+                <li>In a folder of yours, it leaves your files, your staged changes and the branch you are on as they are. The new commit ships exactly the files you reviewed.</li>
+                <li>It stores no password or token. Older versions kept an Azure DevOps token in <span className="mono">.env</span>. Nothing reads it any more, so you can delete that line and revoke the token.</li>
                 <li>Protected folders (deployment/infra/env-type paths) are excluded from selection by default so you don't accidentally promote environment config.</li>
               </ul>
             </HelpSection>

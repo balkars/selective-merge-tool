@@ -1,4 +1,4 @@
-# Secrets — never commit credentials / PATs
+# Settings of this computer
 .env
 .env.*
 !.env.example
@@ -20,3 +20,9 @@ Thumbs.db
 .claude/settings.local.json
 screenshots/01-branches.png
 screenshots/
+
+# Python
+__pycache__/
+
+# Copies of repositories that were opened by address
+.cache/

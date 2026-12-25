@@ -10,32 +10,21 @@ const STEPS = [
   { id: "pr",       num: 4, label: "Create PR", icon: "GitPullRequest" }
 ];
 
+// "owner/app", or "owner/app → owner/other" when there are two
+function repoLabel(settings) {
+  const { source, target } = settings || {};
+  if (!source || source.error) return "no repository yet";
+  return !target || target.at === source.at ? source.name : `${source.name} → ${target.name}`;
+}
+
 function TitleBar({ settings, onSettings, onHelp }) {
-  const srcOrg  = (settings?.source?.org  || settings?.org  || '').replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/$/, '');
-  const tgtOrg  = (settings?.target?.org  || settings?.org  || '').replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/$/, '');
-  const srcRepo = settings?.source?.repo || settings?.repo || '';
-  const tgtRepo = settings?.target?.repo || settings?.repo || '';
-
-  const crossRepo = srcRepo && tgtRepo && (srcOrg !== tgtOrg || srcRepo !== tgtRepo);
-
-  let repoLabel;
-  if (!srcRepo && !tgtRepo) {
-    repoLabel = "not connected";
-  } else if (crossRepo) {
-    repoLabel = `${srcOrg}/${srcRepo} → ${tgtOrg}/${tgtRepo}`;
-  } else {
-    const orgName = srcOrg || tgtOrg;
-    const repoName = srcRepo || tgtRepo;
-    repoLabel = `${orgName}/${repoName}`;
-  }
-
   return (
     <div className="titlebar">
       <div className="titlebar-title">
         <span>Selective Merge Tool</span>
         <span className="sep">·</span>
         <span style={{ fontFamily: "var(--font-mono)", color: "var(--ink-2)" }}>
-          {repoLabel}
+          {repoLabel(settings)}
         </span>
       </div>
       <div className="titlebar-right">
@@ -46,29 +35,25 @@ function TitleBar({ settings, onSettings, onHelp }) {
             Wiki
           </button>
         )}
-        <button className="btn btn-ghost btn-sm" onClick={onSettings}
-          style={{ height: 24, padding: "0 8px" }}>
-          <Icon.Settings size={13} />
-          Settings
-        </button>
+        {onSettings && (
+          <button className="btn btn-ghost btn-sm" onClick={onSettings}
+            style={{ height: 24, padding: "0 8px" }}>
+            <Icon.Settings size={13} />
+            Repository
+          </button>
+        )}
       </div>
     </div>
   );
 }
 
 function AppBar({ step, setStep, completedSteps, settings, onSettings }) {
-  const srcOrg  = (settings?.source?.org  || settings?.org  || '').replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/$/, '');
-  const tgtOrg  = (settings?.target?.org  || settings?.org  || '').replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/$/, '');
-  const srcRepo = settings?.source?.repo || settings?.repo || '';
-  const tgtRepo = settings?.target?.repo || settings?.repo || '';
-  const crossRepo = srcRepo && tgtRepo && (srcOrg !== tgtOrg || srcRepo !== tgtRepo);
-
   return (
     <div className="appbar">
       <div className="appbar-brand">
         <div className="logo-mark">&#x21C4;</div>
         <span>SelectiveMerge</span>
-        <span className="name-sub">Azure DevOps · v1.0.0</span>
+        <span className="name-sub">for any Git repository</span>
       </div>
 
       <div className="steps">
@@ -93,27 +78,9 @@ function AppBar({ step, setStep, completedSteps, settings, onSettings }) {
       </div>
 
       <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
-        {crossRepo ? (
-          <div className="repo-pill" title="Cross-repo merge">
-            <span className="dot" />
-            <span className="org">{srcOrg}</span>
-            <span className="slash">/</span>
-            <span>{srcRepo}</span>
-            <span style={{ margin: "0 4px", color: "var(--muted-2)" }}>&#x2192;</span>
-            <span className="org">{tgtOrg}</span>
-            <span className="slash">/</span>
-            <span>{tgtRepo}</span>
-          </div>
-        ) : (
-          <div className="repo-pill" title="Connected">
-            <span className="dot" />
-            <span className="org">{srcOrg}</span>
-            <span className="slash">/</span>
-            <span>{srcRepo}</span>
-          </div>
-        )}
-        <button className="btn btn-ghost btn-sm" onClick={onSettings} title="Settings">
-          <Icon.Settings size={14} />
+        <button className="repo-pill" onClick={onSettings} title="Choose another repository" style={{ cursor: "pointer" }}>
+          <span className="dot" />
+          <span>{repoLabel(settings)}</span>
         </button>
       </div>
     </div>
@@ -128,20 +95,17 @@ function StatusBar({ step, settings }) {
   }, []);
   const hh = String(time.getHours()).padStart(2, "0");
   const mm = String(time.getMinutes()).padStart(2, "0");
-  const orgName = (settings?.source?.org || settings?.org || '').replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/$/, '');
-  const patMasked = settings?.source?.patMasked || settings?.patMasked || '••••••••';
+  const source = settings?.source;
+  const at = !source || source.error ? "" : source.folder || source.url;
 
   return (
     <div className="statusbar">
       <div className="sb-item">
-        <div className="sb-dot" />
-        <span>connected to dev.azure.com/{orgName}</span>
-      </div>
-      <div className="sb-item">
-        <span>step {STEPS.findIndex(s => s.id === step) + 1}/{STEPS.length}</span>
+        {at && <div className="sb-dot" />}
+        <span>{at || "choose a repository to start"}</span>
       </div>
       <div className="sb-item right">
-        <span>PAT: {patMasked}</span>
+        <span>{STEPS.some(s => s.id === step) && `step ${STEPS.findIndex(s => s.id === step) + 1} of ${STEPS.length}`}</span>
       </div>
       <div className="sb-item">
         <span>{hh}:{mm}</span>
@@ -150,6 +114,7 @@ function StatusBar({ step, settings }) {
   );
 }
 
+window.repoLabel = repoLabel;
 window.TitleBar = TitleBar;
 window.AppBar = AppBar;
 window.StatusBar = StatusBar;

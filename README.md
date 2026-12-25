@@ -1,131 +1,67 @@
-# Selective Merge Tool
+<p align="center">
+  <img src="images/create-pr.png" width="960" alt="The Create PR step. One file is released from uat to master. The page lists the two changes that this file carries, both only partly in the release, and says that no file was forgotten.">
+</p>
 
-> Move **only the files and folders you choose** from one Azure DevOps branch into another — instead of merging everything.
+<h1 align="center">Selective Merge Tool</h1>
 
-A focused web tool for **selective, file-level promotion between branches** (e.g. `UAT → PRODUCTION`). Pick the folders you want, review a side-by-side diff of exactly what differs, then it creates a working branch, pushes the selected files in a single commit, and opens a Pull Request — all against the live Azure DevOps REST API.
+<p align="center"><b>Release only the files you choose.</b></p>
 
-No AI, no surprises: it's **deterministic code** that talks only to Azure DevOps over HTTPS.
+<p align="center"><sub>GitHub or any other Git host · No token, no account, no AI · Runs on your machine</sub></p>
 
+Some files should never reach production: deployment settings, half-finished work, someone else's feature. A normal merge takes everything. This tool takes the files you pick, shows you what they bring along and what they need, and pushes them as one new branch, ready for a pull request.
 
-
----
-
-## Why
-
-Some branches always carry files you _never_ want to promote — deployment manifests, environment config, infra. A normal merge drags everything along, so teams fall back to keeping two local checkouts and **hand-copying folders** between them.
-
-This tool replaces that manual copy-paste workflow with a guided, reviewable, auditable process.
-
----
-
-## Features
-
-- **Folder-scoped diffs** — choose which top-level folders to consider; everything else is ignored.
-- **True side-by-side review** — see every file that differs between the branches, line by line, before anything is pushed.
-- **Cherry-pick at the file level** — uncheck any file to leave it out of the Pull Request.
-- **Commit attribution** — each file shows the last commit that touched it on the source branch. Hover for the message/author/date, click to **open the commit in Azure DevOps** and verify the change at the source.
-- **One-commit PR** — creates a fresh working branch off the target tip, pushes the selected files in a single commit, and opens a PR with your chosen title, description, and reviewers.
-- **Protected folders** — deployment/infra/env-type paths are excluded from selection by default so environment config isn't promoted by accident.
-- **In-app Wiki** — run and usage instructions are built into the UI.
-- **Read-only until the end** — nothing is written to your repo until you explicitly create the PR. It never force-pushes and never touches the target branch directly.
-
----
-
-## How it works
-
-```
-Branches  →  Folders  →  Diff  →  Create PR  →  Success
-```
-
-1. **Branches** — pick the source (merge _from_) and target (merge _into_) branches, and name the working branch.
-2. **Folders** — select which folders to include; only changes inside them are considered.
-3. **Diff** — review a side-by-side diff (left = target/current, right = source/incoming). Uncheck files to exclude them.
-4. **Create PR** — set title, description, and reviewers. The tool creates the working branch, pushes the selected files in one commit, and opens the PR.
-5. **Success** — links straight to the new Pull Request.
-
-
-
----
-
-## Tech stack
-
-| Layer    | What                                                                 |
-| -------- | -------------------------------------------------------------------- |
-| Backend  | Node.js + Express — proxies the Azure DevOps REST API (`axios`)      |
-| Diffing  | [`diff`](https://www.npmjs.com/package/diff) (`structuredPatch`)     |
-| Frontend | React 18 + Babel Standalone (in-browser, no build step)              |
-| Config   | `dotenv` — credentials stored in a local `.env`                      |
-
-There is **no build pipeline** — JSX is compiled in the browser by Babel Standalone, which keeps the project trivial to run and hack on.
-
----
-
-## Getting started
-
-### Prerequisites
-
-- **Node.js** (16+ recommended)
-- An **Azure DevOps Personal Access Token (PAT)** with:
-  - **Code** → Read & Write
-  - **Pull Request** → Read & Write
-
-### Install & run
+## Start
 
 ```bash
-git clone <your-repo-url>
-cd repo
+git clone https://github.com/balkars/selective-merge-tool.git
+cd selective-merge-tool
 npm install
-
-# start the server
-npm start
-# or, with auto-reload during development:
-npm run dev
+npm start -- --open
 ```
 
-Then open **http://localhost:3000**.
+On Windows, double-click `start.cmd` instead. You need Node.js 18, Git 2.31 and Python 3.9, or newer.
 
-The default port is `3000`; override it with the `PORT` environment variable.
+## Use
 
-### Connect
+1. **Choose a repository:** a folder on your computer, or an address on GitHub, GitLab, Bitbucket, AWS CodeCommit, Azure DevOps or your own server. It signs in the way your own `git fetch` does.
+2. **Branches:** where the files come from, and where they go.
+3. **Folders and diff:** pick folders, compare side by side, and untick what should stay behind.
+4. **Create PR:** see the two checks below, then push. One click opens the pull request page of your host with both branches filled in.
 
-On first run you'll be prompted for your connection details (later editable via **Settings**):
+The two branches can also be in two repositories, even on different hosts.
 
-| Field             | Value                                                              |
-| ----------------- | ----------------------------------------------------------------- |
-| Organization URL  | `https://dev.azure.com/<org>` &nbsp;_(do **not** include project)_ |
-| Project           | Your Azure DevOps project name                                    |
-| Repository        | The Git repository name                                           |
-| Personal Access Token | A PAT with the scopes listed above                            |
+## Before you push
 
-Click **Test connection**, then **Save**. Credentials are written to a local `.env` file and are never sent anywhere except the Azure DevOps REST API.
+### What else would ship?
 
----
+A file is released whole, with every change in it. This lists those changes, who made them, and which are only partly in your selection. It warns you when your version would undo a fix that only production has.
 
-## Configuration
+### Did you forget a file?
 
-Settings are persisted to `.env` in the project root:
+If your files need something that you didn't pick, this names the file and the line that needs it, and adds it with one click. For Python, JavaScript and TypeScript.
 
-```env
-AZURE_ORG_URL=https://dev.azure.com/your-org
-AZURE_PROJECT=YourProject
-AZURE_REPO=YourRepo
-AZURE_PAT=your-personal-access-token
-PORT=3000
+## Your work stays safe
+
+- It ships exactly the files you reviewed, even when someone pushes in the meantime.
+- It never overwrites a branch, and it only adds new ones. You can have it back up the target branch too.
+- Your files, your staged changes and the branch you are on stay as they are.
+- Your code stays on your computer.
+- Only your computer can open the tool. Set `HOST=0.0.0.0` only on a network you trust, because it has no login and pushes as you.
+
+## From the command line
+
+The same checks for a script or a pipeline. They exit with 1 when something would break.
+
+```bash
+# files or folders, taken whole from uat
+python checks/gitcheck.py --into production --from uat --files src/pay src/tax.py
+
+# commits, as if you cherry-picked them
+python checks/gitcheck.py --into release/1.2 --from main --commits 4f2c1aa 9be0d13
 ```
 
->  Use [`.env.example`](.env.example) as a template.
-
+`--commits` needs Git 2.42. Run the tests with `npm test`.
 
 ## License
 
-Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE).
-
-```
-Copyright 2026 Balkar Singh
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-```
+[Apache 2.0](LICENSE). The picture shows [Robot Shop](https://github.com/instana/robot-shop) by Instana, under Apache 2.0.

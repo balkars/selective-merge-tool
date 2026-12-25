@@ -1,142 +1,82 @@
 // ============================================
-// Screen 6 — Success / PR Summary
+// Last screen — the branch is there, now open the pull request
 // ============================================
 const { useState: useSuccessState } = window.React;
 
-function SuccessScreen({ workingBranch, source, target, included, changedFiles, prTitle, selectedReviewers, reviewers, prResult, settings, onStartAnother, onSettings }) {
-  const orgName = (settings?.org || '').replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/$/, '');
-  const repoName = settings?.repo || '';
-  const includedFiles = changedFiles.filter(f => included.has(f.id));
-  const totalAdd = includedFiles.reduce((s, f) => s + (f.add || 0), 0);
-  const totalDel = includedFiles.reduce((s, f) => s + (f.del || 0), 0);
-
-  const prId  = prResult?.prId || 0;
-  const prUrl = prResult?.prUrl || "";
-  const backupBranch = prResult?.backupBranch || null;
-
+function SuccessScreen({ source, target, workingBranch, included, changedFiles, result, onStartAnother }) {
   const [copied, setCopied] = useSuccessState(false);
-  const copy = () => {
-    if (navigator.clipboard && prUrl) {
-      navigator.clipboard.writeText(prUrl).catch(() => {});
-    }
+  if (!result) return null;
+
+  const { url, host, pushed, backupBranch, moved, count } = result;
+  const request = host ? host.request : "pull request";
+  const files = changedFiles.filter(f => included.has(f.id));
+  const added = files.reduce((n, f) => n + (f.add || 0), 0);
+  const removed = files.reduce((n, f) => n + (f.del || 0), 0);
+  const copy = () => navigator.clipboard.writeText(url || workingBranch).then(() => {
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
-  };
-
-  const reviewerCount = selectedReviewers?.size || 0;
+  }).catch(() => {});
 
   return (
     <div className="screen">
       <div className="success-screen">
         <div className="success-card">
           <div className="success-head">
-            <div className="success-check">
-              <Icon.CheckCircle size={28} />
-            </div>
-            <div>
-              <div style={{
-                fontSize: 11, fontWeight: 600, letterSpacing: "0.18em",
-                textTransform: "uppercase", color: "var(--green)", marginBottom: 8,
-                display: "flex", alignItems: "center", gap: 8
-              }}>
-                <span style={{ width: 18, height: 1, background: "var(--green)" }} />
-                PR created
-              </div>
-              <h1>Pull request opened</h1>
-              <div className="sub" style={{ marginTop: 8 }}>
-                {backupBranch && <><span className="mono" style={{ color: "var(--purple)" }}>{target}</span> was backed up to <span className="mono" style={{ color: "var(--ink-2)" }}>{backupBranch}</span>, </>}
-                <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span> was created from <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>,
-                {" "}<strong style={{ color: "var(--ink)" }}>{included.size} files</strong> were pushed
-                {reviewerCount > 0 && `, and the PR is waiting for ${reviewerCount} reviewer${reviewerCount !== 1 ? "s" : ""}`}.
+            <div className="success-check"><Icon.CheckCircle size={28} /></div>
+            <div style={{ minWidth: 0 }}>
+              <h1>{pushed ? `Now open the ${request}` : "The branch is ready"}</h1>
+              <div className="sub" style={{ marginTop: 8, overflowWrap: "anywhere" }}>
+                <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span> is {pushed ? `on ${host ? host.title : "the server"}` : "in your repository"},
+                with {window.plural(count, "file")} from <span className="mono" style={{ color: "var(--ink-2)" }}>{source}</span> on
+                top of <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>.
+                {!url && pushed && ` Open the ${request} on ${host ? host.title : "your server"} yourself.`}
+                {!pushed && ` This repository has no server to push to, so merge the branch yourself when it is ready.`}
               </div>
             </div>
           </div>
 
-          {prUrl ? (
-            <div className="success-pr-link">
-              <div className="pr-num">#{prId}</div>
-              <div className="pr-info">
-                <div className="title">{prTitle}</div>
-                <div className="url">{prUrl.replace(/^https?:\/\//, "")}</div>
-              </div>
-              <button className="btn btn-sm" onClick={copy}>
-                {copied ? <Icon.Check size={12} /> : <Icon.Copy size={12} />}
-                {copied ? "Copied" : "Copy link"}
-              </button>
-              <button className="btn btn-sm btn-primary" onClick={() => window.open(prUrl, "_blank")}>
-                <Icon.ExternalLink size={12} />
-                Open in Azure
-              </button>
+          <div className="success-pr-link" style={{ flexWrap: "wrap", cursor: "default" }}>
+            <div className="pr-info" style={{ flex: "1 0 100%", minWidth: 0 }}>
+              <div className="title">{url ? `${workingBranch} into ${target}` : workingBranch}</div>
+              {url && <div className="url" style={{ overflowWrap: "anywhere" }}>{url.replace(/^https?:\/\//, "").replace(/\?.*/, "")}</div>}
             </div>
-          ) : (
-            <div style={{
-              padding: "16px 36px",
-              borderBottom: "1px solid var(--hairline)",
-              color: "var(--muted)", fontSize: 13
-            }}>
-              PR created successfully.
+            <button className="btn btn-sm" onClick={copy}>
+              {copied ? <Icon.Check size={12} /> : <Icon.Copy size={12} />}
+              {copied ? "Copied" : url ? "Copy link" : "Copy branch name"}
+            </button>
+            {url && (
+              <button className="btn btn-sm btn-primary" onClick={() => window.open(url, "_blank", "noopener")}>
+                <Icon.ExternalLink size={12} />
+                Open the {request} on {host.title}
+              </button>
+            )}
+          </div>
+
+          <div className="success-stats" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+            <div className="stat"><div className="val blue">{count}</div><div className="lbl">Files</div></div>
+            <div className="stat"><div className="val green">+{added}</div><div className="lbl">Lines added</div></div>
+            <div className="stat"><div className="val red">−{removed}</div><div className="lbl">Lines removed</div></div>
+          </div>
+
+          {(moved || backupBranch) && (
+            <div style={{ padding: "18px 36px", borderBottom: "1px solid var(--hairline)", fontSize: 12.5, lineHeight: 1.6, color: "var(--ink-2)", overflowWrap: "anywhere" }}>
+              {moved && (
+                <div style={{ display: "flex", gap: 10, marginBottom: backupBranch ? 8 : 0 }}>
+                  <Icon.AlertTriangle size={14} style={{ color: "var(--amber)", flexShrink: 0, marginTop: 3 }} />
+                  <span>{target} got new commits while you were reviewing. If they changed the same files, the {request} will show a conflict.</span>
+                </div>
+              )}
+              {backupBranch && <div>{target} is backed up as <span className="mono" style={{ color: "var(--ink)" }}>{backupBranch}</span>.</div>}
             </div>
           )}
 
-          <div className="success-stats">
-            <div className="stat">
-              <div className="val blue">{included.size}</div>
-              <div className="lbl">Files</div>
-            </div>
-            <div className="stat">
-              <div className="val green">+{totalAdd}</div>
-              <div className="lbl">Lines added</div>
-            </div>
-            <div className="stat">
-              <div className="val red">−{totalDel}</div>
-              <div className="lbl">Lines removed</div>
-            </div>
-            <div className="stat">
-              <div className="val">{reviewerCount}</div>
-              <div className="lbl">Reviewers</div>
-            </div>
-          </div>
-
-          {/* Operation log */}
-          <div style={{ padding: "20px 36px", borderBottom: "1px solid var(--hairline)" }}>
-            <div className="aside-head" style={{ marginBottom: 12 }}>
-              <Icon.Clock size={11} />
-              Operation log
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {[
-                { ms: "+0ms",   label: `Fetched refs from ${orgName}/${repoName}` },
-                ...(backupBranch ? [{ ms: "…", label: `Backed up ${target} to ${backupBranch}` }] : []),
-                { ms: "…",      label: `Created branch ${workingBranch} from ${target}` },
-                { ms: "…",      label: `Pushed ${included.size} files in a single commit` },
-                { ms: "…",      label: prId ? `Opened PR #${prId} into ${target}` : `Opened PR into ${target}` },
-                ...(reviewerCount > 0 ? [{ ms: "…", label: `Assigned ${reviewerCount} reviewer${reviewerCount !== 1 ? "s" : ""}` }] : [])
-              ].map((entry, i) => (
-                <div key={i} style={{
-                  display: "grid",
-                  gridTemplateColumns: "70px 14px 1fr",
-                  alignItems: "center",
-                  gap: 8,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11.5,
-                  letterSpacing: "-0.01em",
-                  color: "var(--ink-2)"
-                }}>
-                  <span style={{ color: "var(--muted-2)" }}>{entry.ms}</span>
-                  <Icon.Check size={11} style={{ color: "var(--green)" }} />
-                  <span>{entry.label}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
           <div className="success-foot">
-            <div className="secure" style={{ fontSize: 11.5, color: "var(--muted)", display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ fontSize: 11.5, color: "var(--muted)", display: "flex", alignItems: "center", gap: 6 }}>
               <Icon.Shield size={12} />
-              <span><span className="mono">{target}</span> is unchanged until reviewers approve in Azure DevOps</span>
+              <span><span className="mono">{target}</span> itself is unchanged.</span>
             </div>
             <div className="right">
-              <button className="btn btn-primary" onClick={onStartAnother}>
+              <button className="btn" onClick={onStartAnother}>
                 <Icon.Refresh size={13} />
                 Start another merge
               </button>

@@ -188,8 +188,8 @@ function relTime(dateStr) {
   return `${months}mo ago`;
 }
 
-// Commit attribution badge — hover for details, click to open in Azure DevOps.
-function CommitBadge({ commit }) {
+// Commit attribution badge — hover for details, click to open it where the repository is hosted.
+function CommitBadge({ commit, branch }) {
   const [hover, setHover] = useDiffState(false);
   if (!commit) return null;
   const when = relTime(commit.date);
@@ -201,7 +201,7 @@ function CommitBadge({ commit }) {
       onMouseLeave={() => setHover(false)}
     >
       <a
-        href={commit.url}
+        href={commit.url || undefined}
         target="_blank"
         rel="noopener noreferrer"
         onClick={e => e.stopPropagation()}
@@ -210,12 +210,12 @@ function CommitBadge({ commit }) {
           padding: "2px 8px", borderRadius: "var(--r-md)",
           border: "1px solid var(--hairline-strong)", background: "var(--surface-3)",
           fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--blue)",
-          textDecoration: "none", cursor: "pointer", whiteSpace: "nowrap",
+          textDecoration: "none", cursor: commit.url ? "pointer" : "default", whiteSpace: "nowrap",
         }}
       >
         <Icon.GitCommit size={11} />
         {commit.shortId}
-        <Icon.ExternalLink size={10} style={{ color: "var(--muted)" }} />
+        {commit.url && <Icon.ExternalLink size={10} style={{ color: "var(--muted)" }} />}
       </a>
       {hover && (
         <div style={{
@@ -235,18 +235,14 @@ function CommitBadge({ commit }) {
             <span style={{ fontFamily: "var(--font-mono)", color: "var(--blue)" }}>{commit.shortId}</span>
           </div>
           <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 6 }}>
-            Last edit on <span className="mono" style={{ color: "var(--ink-2)" }}>{commit.branch}</span> that changed this file's content
+            The last commit on <span className="mono" style={{ color: "var(--ink-2)" }}>{branch}</span> that changed this file
             {fullDate && <> — <span style={{ color: "var(--ink-2)" }}>{fullDate}</span></>}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11 }}>
-            <a href={commit.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
-              style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--blue)", textDecoration: "none" }}>
-              <Icon.ExternalLink size={10} /> Open this commit
-            </a>
-            {commit.historyUrl && (
-              <a href={commit.historyUrl} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
+            {commit.url && (
+              <a href={commit.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
                 style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--blue)", textDecoration: "none" }}>
-                <Icon.ExternalLink size={10} /> View full file history on Azure DevOps
+                <Icon.ExternalLink size={10} /> Open this commit
               </a>
             )}
           </div>
@@ -256,7 +252,7 @@ function CommitBadge({ commit }) {
   );
 }
 
-function SplitDiffPane({ file, diffLines, diffLoading, commit, source, target }) {
+function SplitDiffPane({ file, diffLines, diffLoading, note, commit, source, target }) {
   const leftRef = useDiffRef(null);
   const rightRef = useDiffRef(null);
   const syncing = useDiffRef(false);
@@ -304,7 +300,7 @@ function SplitDiffPane({ file, diffLines, diffLoading, commit, source, target })
               <StatBar add={file.add} del={file.del} />
             </div>
           )}
-          <CommitBadge commit={commit} />
+          <CommitBadge commit={commit} branch={file.change === "del" ? target : source} />
         </div>
       </div>
 
@@ -350,7 +346,7 @@ function SplitDiffPane({ file, diffLines, diffLoading, commit, source, target })
 
         {!diffLoading && splitLines.length === 0 && (
           <div style={{ padding: 32, textAlign: "center", color: "var(--muted)", fontSize: 12 }}>
-            No differences — files are identical.
+            {note || "No lines differ."}
           </div>
         )}
 
@@ -427,7 +423,7 @@ function SplitDiffPane({ file, diffLines, diffLoading, commit, source, target })
   );
 }
 
-function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, source, target, onContinue, onBack }) {
+function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, diffError, commits, source, target, onContinue, onBack }) {
   const files = changedFiles.length ? changedFiles : [];
 
   const [selectedId, setSelectedId] = useDiffState(files[0]?.id || null);
@@ -446,33 +442,39 @@ function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, so
   useDiffEffect(() => {
     setFileDiffCache({});
     setCurrentDiffLines([]);
-  }, [source, target]);
+  }, [commits.from, commits.into]);
 
   useDiffEffect(() => {
     if (!selectedId) return;
     const file = files.find(f => f.id === selectedId);
     if (!file) return;
 
-    const cacheKey = `${selectedId}:${source}:${target}`;
+    const cacheKey = `${selectedId}:${commits.from}:${commits.into}`;
     if (fileDiffCache[cacheKey]) {
       setCurrentDiffLines(fileDiffCache[cacheKey].lines);
+      setFileDiffLoading(false);
       return;
     }
 
+    let current = true; // a slow answer must not replace the file that was chosen after it
     setFileDiffLoading(true);
-    const q = `path=${encodeURIComponent(file.path)}&source=${encodeURIComponent(source)}&target=${encodeURIComponent(target)}&change=${encodeURIComponent(file.change || 'mod')}`;
+    const q = `path=${encodeURIComponent(file.path)}&source=${commits.from}&target=${commits.into}&change=${encodeURIComponent(file.change || 'mod')}`;
     window.api("GET", `/api/file-diff?${q}`)
       .then(data => {
         const lines = data.diffLines || [];
-        setCurrentDiffLines(lines);
-        setFileDiffCache(prev => ({ ...prev, [cacheKey]: { lines, add: data.add || 0, del: data.del || 0, commit: data.commit || null } }));
+        if (current) setCurrentDiffLines(lines);
+        setFileDiffCache(prev => ({ ...prev, [cacheKey]: { lines, note: data.note, add: data.add || 0, del: data.del || 0, commit: data.commit || null } }));
       })
-      .catch(() => setCurrentDiffLines([]))
-      .finally(() => setFileDiffLoading(false));
-  }, [selectedId, source, target]);
+      .catch(err => {
+        if (current) setCurrentDiffLines([]);
+        setFileDiffCache(prev => ({ ...prev, [cacheKey]: { lines: [], note: `Couldn't read this file: ${err.message}`, add: 0, del: 0, commit: null } }));
+      })
+      .finally(() => current && setFileDiffLoading(false));
+    return () => { current = false; };
+  }, [selectedId, commits.from, commits.into]);
 
   const selectedFile = files.find(f => f.id === selectedId);
-  const selectedStats = fileDiffCache[`${selectedId}:${source}:${target}`];
+  const selectedStats = fileDiffCache[`${selectedId}:${commits.from}:${commits.into}`];
   const displayFile = selectedFile
     ? { ...selectedFile, add: selectedStats?.add ?? selectedFile.add, del: selectedStats?.del ?? selectedFile.del }
     : selectedFile;
@@ -505,11 +507,11 @@ function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, so
       <div className="screen">
         <div className="screen-header">
           <div><h1>Review changes</h1>
-          <div className="sub">No changed files found between branches for the selected folders.</div></div>
+          <div className="sub">{diffError ? "The branches could not be compared." : `Nothing differs between ${source} and ${target} in the selected folders.`}</div></div>
         </div>
         <div className="screen-body" style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <div style={{ textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
-            No differences found. Try selecting more folders.
+          <div style={{ textAlign: "center", color: diffError ? "var(--red)" : "var(--muted)", fontSize: 13, maxWidth: 560 }}>
+            {diffError || "No differences found. Try selecting more folders."}
           </div>
         </div>
         <div className="screen-footer"><div className="right">
@@ -548,6 +550,7 @@ function DiffViewerScreen({ included, setIncluded, changedFiles, diffLoading, so
             diffLines={currentDiffLines}
             diffLoading={fileDiffLoading}
             commit={selectedStats?.commit}
+            note={selectedStats?.note}
             source={source}
             target={target}
           />
