@@ -38,12 +38,9 @@ def choose(repo, names, target_ids, source_ids):
     for given in names:
         name = given
         name = posixpath.normpath(name.replace("\\", "/") if os.sep == "\\" else name).strip("/")
-        found = set()
         for place in dict.fromkeys((posixpath.normpath(posixpath.join(repo.inside, name)), name)):
-            here = {p for p in everything if place == "." or p == place or p.startswith(place + "/")}
-            found = found or here
-            if here & differ:
-                found = here
+            found = {p for p in everything if place == "." or p == place or p.startswith(place + "/")}
+            if found:
                 break
         if not found:
             raise Problem(f"'{given}' is not on either branch")
