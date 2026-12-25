@@ -13,6 +13,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
   const prId  = prResult?.prId || 0;
   const prUrl = prResult?.prUrl || "";
   const backupBranch = prResult?.backupBranch || null;
+  const pushedCount = prResult?.filesCount ?? included.size; // what the server really pushed
 
   const [copied, setCopied] = useSuccessState(false);
   const copy = () => {
@@ -46,7 +47,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
               <div className="sub" style={{ marginTop: 8 }}>
                 {backupBranch && <><span className="mono" style={{ color: "var(--purple)" }}>{target}</span> was backed up to <span className="mono" style={{ color: "var(--ink-2)" }}>{backupBranch}</span>, </>}
                 <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span> was created from <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>,
-                {" "}<strong style={{ color: "var(--ink)" }}>{included.size} files</strong> were pushed
+                {" "}<strong style={{ color: "var(--ink)" }}>{pushedCount} files</strong> were pushed
                 {reviewerCount > 0 && `, and the PR is waiting for ${reviewerCount} reviewer${reviewerCount !== 1 ? "s" : ""}`}.
               </div>
             </div>
@@ -80,7 +81,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
 
           <div className="success-stats">
             <div className="stat">
-              <div className="val blue">{included.size}</div>
+              <div className="val blue">{pushedCount}</div>
               <div className="lbl">Files</div>
             </div>
             <div className="stat">
@@ -108,7 +109,7 @@ function SuccessScreen({ workingBranch, source, target, included, changedFiles, 
                 { ms: "+0ms",   label: `Fetched refs from ${orgName}/${repoName}` },
                 ...(backupBranch ? [{ ms: "…", label: `Backed up ${target} to ${backupBranch}` }] : []),
                 { ms: "…",      label: `Created branch ${workingBranch} from ${target}` },
-                { ms: "…",      label: `Pushed ${included.size} files in a single commit` },
+                { ms: "…",      label: `Pushed ${pushedCount} files in a single commit` },
                 { ms: "…",      label: prId ? `Opened PR #${prId} into ${target}` : `Opened PR into ${target}` },
                 ...(reviewerCount > 0 ? [{ ms: "…", label: `Assigned ${reviewerCount} reviewer${reviewerCount !== 1 ? "s" : ""}` }] : [])
               ].map((entry, i) => (

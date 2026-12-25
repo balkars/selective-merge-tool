@@ -23,6 +23,7 @@ This tool replaces that manual copy-paste workflow with a guided, reviewable, au
 - **Folder-scoped diffs** — choose which top-level folders to consider; everything else is ignored.
 - **True side-by-side review** — see every file that differs between the branches, line by line, before anything is pushed.
 - **Cherry-pick at the file level** — uncheck any file to leave it out of the Pull Request.
+- **Did you forget a file?** — before the PR is raised, the tool checks that the files you picked will work on the target branch, names any file you left behind, and adds it with one click. [What it checks](#did-you-forget-a-file)
 - **Commit attribution** — each file shows the last commit that touched it on the source branch. Hover for the message/author/date, click to **open the commit in Azure DevOps** and verify the change at the source.
 - **One-commit PR** — creates a fresh working branch off the target tip, pushes the selected files in a single commit, and opens a PR with your chosen title, description, and reviewers.
 - **Protected folders** — deployment/infra/env-type paths are excluded from selection by default so environment config isn't promoted by accident.
@@ -40,10 +41,54 @@ Branches  →  Folders  →  Diff  →  Create PR  →  Success
 1. **Branches** — pick the source (merge _from_) and target (merge _into_) branches, and name the working branch.
 2. **Folders** — select which folders to include; only changes inside them are considered.
 3. **Diff** — review a side-by-side diff (left = target/current, right = source/incoming). Uncheck files to exclude them.
-4. **Create PR** — set title, description, and reviewers. The tool creates the working branch, pushes the selected files in one commit, and opens the PR.
+4. **Create PR** — see whether a file was forgotten, then set title, description, and reviewers. The tool creates the working branch, pushes the selected files in one commit, and opens the PR.
 5. **Success** — links straight to the new Pull Request.
 
 
+
+---
+
+## Did you forget a file?
+
+Picking files by hand has one big risk: the code you promote needs a file you didn't pick. It looks fine in the diff and breaks on the target branch.
+
+When you open **Create PR**, the tool works out what the target branch will look like after the merge and looks for:
+
+| It finds | Example |
+| --- | --- |
+| Something your files use that only the source branch has | `pay.py` calls `rate()`, but the new `tax.py` isn't selected |
+| Something your selection removes that other files still use | You promote a rename in `util.ts`, but `report.ts` still uses the old name |
+| Django migrations that must run first | `0103` is selected, `0102` is not |
+| New settings | The code now reads `TAX_API_URL`, and no config file mentions it |
+| New database migrations that aren't in the PR | Listed so you can decide |
+
+For the first three it lists the files to add, with the line that needs each one, including files that those files need. It never adds anything by itself, and you can always raise the PR anyway.
+
+**What it doesn't do**
+
+- It reads Python, JavaScript and TypeScript (with Vue and Svelte). Other languages, such as C# and SQL, are listed as not checked.
+- It follows imports. It doesn't run the code or judge its logic, and it misses names that are only put together at runtime. Still test the PR.
+
+It needs **Python 3.9 or newer** on the computer that runs the tool, with nothing to install. Without it, the panel says it couldn't check and everything else works. The code is read in memory and goes nowhere else, and the check skips real `.env` files.
+
+### Without Azure DevOps
+
+The same check runs on any Git repository, from the command line:
+
+```bash
+# files or folders, taken whole from uat
+python checks/gitcheck.py --into production --from uat --files src/pay src/tax.py
+
+# commits, as if you cherry-picked them
+python checks/gitcheck.py --into release/1.2 --from main --commits 4f2c1aa 9be0d13
+
+# a branch that already has the changes
+python checks/gitcheck.py --into release/1.2 --from main --result hotfix-refund
+```
+
+Add `--repo` for a repository in another folder and `--json` for other programs. It exits with 1 when something would break and 2 when it can't tell, so it can stop a pipeline. It changes nothing in the repository and uses no network. `--commits` needs Git 2.42 or newer.
+
+The check is in [`checks/forgotten.py`](checks/forgotten.py). Run its tests with `npm test`.
 
 ---
 
@@ -53,6 +98,7 @@ Branches  →  Folders  →  Diff  →  Create PR  →  Success
 | -------- | -------------------------------------------------------------------- |
 | Backend  | Node.js + Express — proxies the Azure DevOps REST API (`axios`)      |
 | Diffing  | [`diff`](https://www.npmjs.com/package/diff) (`structuredPatch`)     |
+| File check | Python standard library, started by the server when needed           |
 | Frontend | React 18 + Babel Standalone (in-browser, no build step)              |
 | Config   | `dotenv` — credentials stored in a local `.env`                      |
 
@@ -65,6 +111,7 @@ There is **no build pipeline** — JSX is compiled in the browser by Babel Stand
 ### Prerequisites
 
 - **Node.js** (16+ recommended)
+- **Python** 3.9+ (optional, for the [forgotten files check](#did-you-forget-a-file))
 - An **Azure DevOps Personal Access Token (PAT)** with:
   - **Code** → Read & Write
   - **Pull Request** → Read & Write
@@ -85,6 +132,8 @@ npm run dev
 Then open **http://localhost:3000**.
 
 The default port is `3000`; override it with the `PORT` environment variable.
+
+The tool only answers on your own computer, because it has no login and acts with your access token. To share it on a network you trust, set `HOST=0.0.0.0`.
 
 ### Connect
 
