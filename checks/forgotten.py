@@ -8,21 +8,14 @@ extra files would repair them.
 It reads code, it never runs it. Only Python and JavaScript/TypeScript are understood,
 and only names that can be followed through imports. It says nothing about logic.
 
-Started by server.js. Input on stdin: one line of JSON, then the zips it lists.
-  {"target": {path: blobId}, "source": {path: blobId}, "picked": [path],
-   "wanted": [blobId], "zips": [size, ...]}
-Output on stdout: one JSON object. Needs Python 3.9 or newer, and nothing else.
+Used by ask.py for the server and by gitcheck.py on the command line. Needs Python 3.9 or newer, and nothing else.
 """
 import ast
 import builtins
-import hashlib
-import io
 import json
 import os
 import re
-import sys
 import warnings
-import zipfile
 
 JS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs", ".vue", ".svelte")
 PY = (".py", ".pyi")
@@ -607,28 +600,3 @@ def run(check):
         "unclear": unclear,
         "skipped": skipped,
     }
-
-
-def main():
-    head = json.loads(sys.stdin.buffer.readline())
-    texts, got = {}, set()
-    for size in head["zips"]:
-        with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read(size))) as z:
-            for item in z.infolist():
-                if not item.is_dir():
-                    data = z.read(item)  # known by its git id, not by the name it has in the zip
-                    blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-                    got.add(blob)
-                    if len(data) <= TOO_BIG:
-                        texts[blob] = data.decode("utf-8-sig", "replace")
-    target = {p: texts.get(i) for p, i in head["target"].items()}
-    source = {p: texts.get(i) for p, i in head["source"].items()}
-    check = Check(target, source, head["target"], head["source"])
-    check.take(head["picked"])
-    result = run(check)
-    result["unread"] = [i for i in head["wanted"] if i not in got]
-    sys.stdout.buffer.write(json.dumps(result).encode())
-
-
-if __name__ == "__main__":
-    main()

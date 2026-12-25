@@ -30,9 +30,8 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
   const [expanded, setExpanded] = useFolderState(() => {
     const set = new Set();
     const walk = (node, path = "") => {
-      const p = path ? path + "/" + node.name : node.name;
-      if (node.expanded) set.add(p.replace(new RegExp(`^${effectiveTree.name}/?`), ""));
-      if (node.children) node.children.forEach(c => walk(c, p));
+      if (node.expanded) set.add(path);
+      if (node.children) node.children.forEach(c => walk(c, (path ? path + "/" : "") + c.name));
     };
     if (effectiveTree) walk(effectiveTree);
     return set;
@@ -43,9 +42,8 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
     if (!effectiveTree) return;
     const set = new Set();
     const walk = (node, path = "") => {
-      const p = path ? path + "/" + node.name : node.name;
-      if (node.expanded) set.add(p.replace(new RegExp(`^${effectiveTree.name}/?`), ""));
-      if (node.children) node.children.forEach(c => walk(c, p));
+      if (node.expanded) set.add(path);
+      if (node.children) node.children.forEach(c => walk(c, (path ? path + "/" : "") + c.name));
     };
     walk(effectiveTree);
     setExpanded(set);
@@ -56,10 +54,7 @@ function FolderFilterScreen({ selectedFolders, setSelectedFolders, tree, treeLoa
 
   const rows = useFolderMemo(() => {
     if (!effectiveTree) return [];
-    return flattenTree(effectiveTree).map(r => {
-      const rel = r.path.replace(new RegExp(`^${effectiveTree.name}/?`), "");
-      return { ...r, rel };
-    });
+    return flattenTree(effectiveTree).map(r => ({ ...r, rel: r.path }));
   }, [effectiveTree]);
 
   const isExpanded = (rel) => expanded.has(rel);

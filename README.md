@@ -1,10 +1,10 @@
 # Selective Merge Tool
 
-> Move **only the files and folders you choose** from one Azure DevOps branch into another — instead of merging everything.
+> Move **only the files and folders you choose** from one Git branch into another, instead of merging everything.
 
-A focused web tool for **selective, file-level promotion between branches** (e.g. `UAT → PRODUCTION`). Pick the folders you want, review a side-by-side diff of exactly what differs, then it creates a working branch, pushes the selected files in a single commit, and opens a Pull Request — all against the live Azure DevOps REST API.
+A focused web tool for **selective, file-level promotion between branches** (e.g. `UAT → PRODUCTION`). Pick the folders you want, review a side-by-side diff of exactly what differs, then push the selected files as one commit on a new branch, ready for a pull request.
 
-No AI, no surprises: it's **deterministic code** that talks only to Azure DevOps over HTTPS.
+It only uses **Git**, so it works wherever your repository is: GitHub, GitLab, Bitbucket, AWS CodeCommit, Azure DevOps, your own server, or just a folder on your computer. It signs in the way your own `git fetch` does. **No token, no account, no AI.**
 
 
 
@@ -25,11 +25,12 @@ This tool replaces that manual copy-paste workflow with a guided, reviewable, au
 - **Cherry-pick at the file level** — uncheck any file to leave it out of the Pull Request.
 - **What else would ship?** — a file brings every change in it, not only yours. The tool lists the changes your files carry, which are only partly included, and which fixes on the target they would undo. [How it works](#what-else-would-ship)
 - **Did you forget a file?** — before the PR is raised, the tool checks that the files you picked will work on the target branch, names any file you left behind, and adds it with one click. [What it checks](#did-you-forget-a-file)
-- **Commit attribution** — each file shows the last commit that touched it on the source branch. Hover for the message/author/date, click to **open the commit in Azure DevOps** and verify the change at the source.
-- **One-commit PR** — creates a fresh working branch off the target tip, pushes the selected files in a single commit, and opens a PR with your chosen title, description, and reviewers.
+- **Commit attribution** — each file shows the last commit that touched it on the source branch. Hover for the message/author/date, click to **open the commit where it is hosted** and verify the change at the source.
+- **One-commit pull request** — pushes the selected files as a single commit on a new branch from the target tip. A link opens your host's page for a new pull request with both branches filled in. Your title and description are in the commit message, which most hosts copy into the pull request.
+- **Two repositories, if you need them** — the branch to merge into can be in another repository, even on another host.
 - **Protected folders** — deployment/infra/env-type paths are excluded from selection by default so environment config isn't promoted by accident.
 - **In-app Wiki** — run and usage instructions are built into the UI.
-- **Read-only until the end** — nothing is written to your repo until you explicitly create the PR. It never force-pushes and never touches the target branch directly.
+- **Read-only until the end** — nothing is pushed until the last button. It never overwrites a branch, never touches the target branch, and leaves your working folder, your staged changes and the branch you are on as they are.
 
 ---
 
@@ -42,8 +43,8 @@ Branches  →  Folders  →  Diff  →  Create PR  →  Success
 1. **Branches** — pick the source (merge _from_) and target (merge _into_) branches, and name the working branch.
 2. **Folders** — select which folders to include; only changes inside them are considered.
 3. **Diff** — review a side-by-side diff (left = target/current, right = source/incoming). Uncheck files to exclude them.
-4. **Create PR** — see what else would ship and whether a file was forgotten, then set title, description, and reviewers. The tool creates the working branch, pushes the selected files in one commit, and opens the PR.
-5. **Success** — links straight to the new Pull Request.
+4. **Create PR** — see what else would ship and whether a file was forgotten, then set the title and description. The tool pushes the selected files as one commit on a new branch.
+5. **Open the pull request** — one click opens it on your host, where you choose the reviewers.
 
 
 
@@ -67,8 +68,7 @@ It works for every language, because it reads history and not code. It only advi
 
 - A change is a merged pull request, or a single commit when there was none. It recognises how Azure DevOps, GitHub, GitLab and Bitbucket write merges.
 - If a whole branch was squashed into one commit, it can only show that one commit.
-- It needs **Git 2.31** and **Python 3.9** or newer on the computer that runs the tool. Without them, the panel says it couldn't check and everything else works.
-- It keeps a copy of the history (commit messages and file names) in `.cache/` in this folder, and downloads single files only when it has to compare two fixes. Delete the folder whenever you like.
+- It needs **Python 3.9** or newer on the computer that runs the tool. Without it, the panel says it couldn't check and everything else works.
 
 The check is in [`checks/ships.py`](checks/ships.py).
 
@@ -95,7 +95,7 @@ For the first three it lists the files to add, with the line that needs each one
 - It reads Python, JavaScript and TypeScript (with Vue and Svelte). Other languages, such as C# and SQL, are listed as not checked.
 - It follows imports. It doesn't run the code or judge its logic, and it misses names that are only put together at runtime. Still test the PR.
 
-It needs **Python 3.9 or newer** on the computer that runs the tool, with nothing to install. Without it, the panel says it couldn't check and everything else works. The code is read in memory and goes nowhere else, and the check skips real `.env` files.
+It needs **Python 3.9 or newer** on the computer that runs the tool, with nothing to install. Without it, the panel says it couldn't check and everything else works. The code is read on your computer and goes nowhere else, and the check skips real `.env` files.
 
 ### On any Git repository
 
@@ -122,11 +122,9 @@ The check is in [`checks/forgotten.py`](checks/forgotten.py). Run its tests with
 
 | Layer    | What                                                                 |
 | -------- | -------------------------------------------------------------------- |
-| Backend  | Node.js + Express — proxies the Azure DevOps REST API (`axios`)      |
-| Diffing  | [`diff`](https://www.npmjs.com/package/diff) (`structuredPatch`)     |
-| File check | Python standard library, started by the server when needed           |
+| Backend  | Node.js + Express, starting your own `git`                           |
+| Checks   | Python standard library, started by the server when needed           |
 | Frontend | React 18 + Babel Standalone (in-browser, no build step)              |
-| Config   | `dotenv` — credentials stored in a local `.env`                      |
 
 There is **no build pipeline** — JSX is compiled in the browser by Babel Standalone, which keeps the project trivial to run and hack on.
 
@@ -136,17 +134,15 @@ There is **no build pipeline** — JSX is compiled in the browser by Babel Stand
 
 ### Prerequisites
 
-- **Node.js** (16+ recommended)
-- **Python** 3.9+ and **Git** 2.31+ (optional, for the checks on [what else would ship](#what-else-would-ship) and [forgotten files](#did-you-forget-a-file))
-- An **Azure DevOps Personal Access Token (PAT)** with:
-  - **Code** → Read & Write
-  - **Pull Request** → Read & Write
+- **Node.js** 18 or newer
+- **Git** 2.31 or newer
+- **Python** 3.9 or newer (optional, for the checks on [what else would ship](#what-else-would-ship) and [forgotten files](#did-you-forget-a-file))
 
 ### Install & run
 
 ```bash
-git clone <your-repo-url>
-cd repo
+git clone https://github.com/balkars/selective-merge-tool.git
+cd selective-merge-tool
 npm install
 
 # start the server
@@ -159,37 +155,37 @@ Then open **http://localhost:3000**.
 
 The default port is `3000`; override it with the `PORT` environment variable.
 
-The tool only answers on your own computer, because it has no login and acts with your access token. To share it on a network you trust, set `HOST=0.0.0.0`.
+The tool only answers on your own computer, because it has no login, and it reads and pushes with your Git sign-in. To share it on a network you trust, set `HOST=0.0.0.0`.
 
-### Connect
+### Choose a repository
 
-On first run you'll be prompted for your connection details (later editable via **Settings**):
+On the first screen, pick one of the repositories found next to the tool, or enter:
 
-| Field             | Value                                                              |
-| ----------------- | ----------------------------------------------------------------- |
-| Organization URL  | `https://dev.azure.com/<org>` &nbsp;_(do **not** include project)_ |
-| Project           | Your Azure DevOps project name                                    |
-| Repository        | The Git repository name                                           |
-| Personal Access Token | A PAT with the scopes listed above                            |
+| What | Example | Good to know |
+| --- | --- | --- |
+| A folder on this computer | `D:\code\my-app` | The fastest. It runs `git fetch` first, so you see what is on the host now. A branch with commits that you haven't pushed is listed as `name (local)`. |
+| A Git address | `https://github.com/you/my-app.git`<br>`git@gitlab.com:you/my-app.git` | The first time, it downloads the history into `.cache/`, and the content of files only when it needs them. Delete that folder whenever you like. |
 
-Click **Test connection**, then **Save**. Credentials are written to a local `.env` file and are never sent anywhere except the Azure DevOps REST API.
+**Signing in.** Git signs in the way it does on your computer: a saved password, an SSH key, or the window that Git Credential Manager opens. If it can't, run `git fetch` once in a terminal, sign in there, and try again.
+
+**Pull requests.** GitHub, GitLab, Bitbucket, AWS CodeCommit and Azure DevOps get a link with both branches filled in. For other servers it uses the link that the server prints after a push, if there is one. Without a server, the new branch is created in your folder.
+
+**Not for Git LFS between two repositories.** Files stored with Git LFS work within one repository. Between two, the tool stops and says so, because only their pointers would arrive.
 
 ---
 
 ## Configuration
 
-Settings are persisted to `.env` in the project root:
+Your choice is saved in `.env` in this folder, which is never committed. There are no secrets in it:
 
 ```env
-AZURE_ORG_URL=https://dev.azure.com/your-org
-AZURE_PROJECT=YourProject
-AZURE_REPO=YourRepo
-AZURE_PAT=your-personal-access-token
-PORT=3000
+SOURCE_REPOSITORY='D:\code\my-app'
+TARGET_REPOSITORY='D:\code\my-app'
 ```
 
->  Use [`.env.example`](.env.example) as a template.
+**Coming from a version that used Azure DevOps?** The tool finds your repository from the old lines in `.env` and opens it with Git. Nothing reads the token any more, so delete that line and revoke the token in Azure DevOps.
 
+---
 
 ## License
 

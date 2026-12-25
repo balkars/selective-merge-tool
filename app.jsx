@@ -54,7 +54,7 @@ async function api(method, url, body) {
   if (body) opts.body = JSON.stringify(body);
   const r = await fetch(url, opts);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), data);
   return data;
 }
 window.api = api;
@@ -109,7 +109,6 @@ function App() {
   const [helpOpen, setHelpOpen]       = useState(false);
   const [settings, setSettings]       = useState({});
   const [toast, setToast]             = useState(null);
-  const [globalLoading, setGlobalLoading] = useState(null);
 
   // Wizard
   const [step, setStep]               = useState("branches");
@@ -118,6 +117,7 @@ function App() {
   const [sourceBranches, setSourceBranches] = useState([]);
   const [targetBranches, setTargetBranches] = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
+  const [branchNote, setBranchNote]   = useState(null); // why this could not be refreshed
   const [source, setSource]           = useState("");
   const [target, setTarget]           = useState("");
   const [workingBranch, setWorkingBranch] = useState("");
@@ -125,7 +125,7 @@ function App() {
 
   // Build a git-safe working branch name from the actual branch names, e.g.
   // "merge/development_UAT-to-PRODUCTION-2026-06-11".
-  const sanitizeRef = (s) => (s || "").replace(/[\/\s~^:?*\[\]\\]+/g, "-").replace(/^-+|-+$/g, "");
+  const sanitizeRef = (s) => (s || "").replace(/ \(local\)$/, "").replace(/[\/\s~^:?*\[\]\\]+/g, "-").replace(/^-+|-+$/g, "");
   const makeWorkingBranch = (src, tgt) => `merge/${sanitizeRef(src)}-to-${sanitizeRef(tgt)}-${today}`;
 
   // Keep the working branch in sync with the chosen branches until the user
@@ -150,15 +150,16 @@ function App() {
   // Diff screen
   const [changedFiles, setChangedFiles] = useState([]);
   const [diffLoading, setDiffLoading]  = useState(false);
+  const [diffError, setDiffError]      = useState("");
   const [included, setIncluded]        = useState(() => new Set());
+  // The commits that were compared. Everything after the diff uses these, not the branch names.
+  const [commits, setCommits]          = useState({ from: "", into: "" });
 
   // PR screen
-  const [reviewers, setReviewers]     = useState([]);
-  const [selectedReviewers, setSelectedReviewers] = useState(() => new Set());
   const [prTitle, setPRTitle]         = useState(`[Selective Merge] ${today}`);
   const [prDesc, setPRDesc]           = useState(() => buildDescription([]));
   const [backupEnabled, setBackupEnabled] = useState(true);
-  const [prResult, setPrResult]       = useState(null);
+  const [result, setResult]           = useState(null);
 
   const showToast = useCallback((message, type = "error", ms = 4000) => {
     setToast({ message, type });
@@ -170,8 +171,8 @@ function App() {
     api("GET", "/api/settings")
       .then(data => {
         setSettings(data);
-        setConnected(!!data.hasCredentials);
-        if (data.hasCredentials) loadBranches();
+        setConnected(data.ready);
+        if (data.ready) loadBranches();
       })
       .catch(() => setConnected(false))
       .finally(() => setAppReady(true));
@@ -187,6 +188,7 @@ function App() {
       .then(([src, tgt]) => {
         setSourceBranches(src.branches || []);
         setTargetBranches(tgt.branches || []);
+        setBranchNote(src.note || tgt.note);
       })
       .catch(err => showToast(err.message || "Failed to load branches"))
       .finally(() => setBranchesLoading(false));
@@ -203,6 +205,7 @@ function App() {
 
   const loadDiff = useCallback((src, tgt, folders) => {
     setDiffLoading(true);
+    setDiffError("");
     setChangedFiles([]);
     const folderParam = folders && folders.length ? `&folders=${encodeURIComponent(folders.join(','))}` : '';
     // Show the full source→target delta for the selected folders — every file
@@ -210,22 +213,13 @@ function App() {
     api("GET", `/api/diff?source=${encodeURIComponent(src)}&target=${encodeURIComponent(tgt)}${folderParam}`)
       .then(data => {
         const files = data.files || [];
+        setCommits({ from: data.from, into: data.into });
         setChangedFiles(files);
         setIncluded(new Set(files.map(f => f.id)));
-        setPRDesc(buildDescription(files, source, target));
+        setPRDesc(buildDescription(files, src, tgt));
       })
-      .catch(err => showToast(err.message || "Failed to compute diff"))
+      .catch(err => setDiffError(err.message || "The branches could not be compared"))
       .finally(() => setDiffLoading(false));
-  }, [showToast]);
-
-  const loadReviewers = useCallback(() => {
-    api("GET", "/api/reviewers")
-      .then(data => {
-        const revs = data.reviewers || [];
-        setReviewers(revs);
-        setSelectedReviewers(new Set(revs.slice(0, 2).map(r => r.id)));
-      })
-      .catch(() => {});
   }, []);
 
   // ── Step transitions ──────────────────────────────────────────
@@ -248,7 +242,6 @@ function App() {
 
   const goToPR = useCallback(() => {
     setStep("pr");
-    loadReviewers();
     setPRDesc(buildDescription(changedFiles.filter(f => included.has(f.id)), source, target));
   }, [changedFiles, included, source, target]);
 
@@ -270,19 +263,11 @@ function App() {
     }
   }, [changedFiles, included, prDesc, source, target]);
 
-  const createPR = useCallback(async () => {
-    const files = changedFiles
-      .filter(f => included.has(f.id))
-      .map(f => ({ path: f.path, change: f.change }));
-    const revs = reviewers
-      .filter(r => selectedReviewers.has(r.id))
-      .map(r => ({ id: r.id }));
-    return api("POST", "/api/create-pr", {
-      source, target, workingBranch,
-      files, prTitle, prDesc, reviewers: revs,
-      backup: backupEnabled,
-    });
-  }, [source, target, workingBranch, changedFiles, included, prTitle, prDesc, reviewers, selectedReviewers, backupEnabled]);
+  const publish = useCallback(() => api("POST", "/api/publish", {
+    source: commits.from, target: commits.into, targetName: target, workingBranch,
+    files: changedFiles.filter(f => included.has(f.id)).map(f => f.path),
+    title: prTitle, description: prDesc, backup: backupEnabled,
+  }), [target, commits, workingBranch, changedFiles, included, prTitle, prDesc, backupEnabled]);
 
   const completedSteps = useMemo(() => {
     const all = ["branches", "folders", "diff", "pr", "success"];
@@ -298,7 +283,18 @@ function App() {
     setWorkingBranchEdited(false);
     setChangedFiles([]);
     setIncluded(new Set());
-    setPrResult(null);
+    setResult(null);
+  };
+
+  // Another repository: nothing that was chosen before still applies.
+  const switchRepository = () => {
+    startAnother();
+    setSource("");
+    setTarget("");
+    setSourceBranches([]);
+    setTargetBranches([]);
+    api("GET", "/api/settings").then(setSettings).catch(() => {});
+    loadBranches();
   };
 
   // ── First-run / loading ───────────────────────────────────────
@@ -307,7 +303,7 @@ function App() {
       <>
         <TitleBar />
         <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <div style={{ color: "var(--muted)", fontSize: 13 }}>Connecting…</div>
+          <div style={{ color: "var(--muted)", fontSize: 13 }}>Opening…</div>
         </div>
       </>
     );
@@ -328,7 +324,7 @@ function App() {
             onClick={() => setHelpOpen(false)}
           >
             <div onClick={(e) => e.stopPropagation()}>
-              <HelpScreen settings={settings} onClose={() => setHelpOpen(false)} />
+              <HelpScreen onClose={() => setHelpOpen(false)} />
             </div>
           </div>
         )}
@@ -338,8 +334,7 @@ function App() {
           onConnected={(result) => {
             if (result === "save") {
               setConnected(true);
-              api("GET", "/api/settings").then(setSettings).catch(() => {});
-              loadBranches();
+              switchRepository();
             }
           }}
         />
@@ -366,6 +361,7 @@ function App() {
             sourceBranches={sourceBranches}
             targetBranches={targetBranches}
             branchesLoading={branchesLoading}
+            note={branchNote}
             source={source} target={target}
             setSource={setSource} setTarget={setTarget}
             workingBranch={workingBranch} setWorkingBranch={onWorkingBranchChange}
@@ -387,7 +383,8 @@ function App() {
         {step === "diff" && (
           <DiffViewerScreen
             included={included} setIncluded={setIncluded}
-            changedFiles={changedFiles} diffLoading={diffLoading}
+            changedFiles={changedFiles} diffLoading={diffLoading} diffError={diffError}
+            commits={commits}
             source={source} target={target}
             onContinue={goToPR}
             onBack={() => setStep("folders")}
@@ -395,31 +392,26 @@ function App() {
         )}
         {step === "pr" && (
           <PRCreationScreen
-            source={source} target={target} workingBranch={workingBranch}
+            source={source} target={target} commits={commits}
+            workingBranch={workingBranch} setWorkingBranch={onWorkingBranchChange}
+            settings={settings}
             included={included}
             changedFiles={changedFiles}
             onAddFiles={addFiles}
-            reviewers={reviewers}
-            selectedReviewers={selectedReviewers} setSelectedReviewers={setSelectedReviewers}
             prTitle={prTitle} setPRTitle={setPRTitle}
             prDesc={prDesc} setPRDesc={setPRDesc}
             backupEnabled={backupEnabled} setBackupEnabled={setBackupEnabled}
-            createPR={createPR}
-            onCreated={(result) => { setPrResult(result); setStep("success"); }}
+            publish={publish}
+            onPublished={(r) => { setResult(r); setStep("success"); }}
             onBack={() => setStep("diff")}
-            showToast={showToast}
           />
         )}
         {step === "success" && (
           <SuccessScreen
             workingBranch={workingBranch} source={source} target={target}
             included={included} changedFiles={changedFiles}
-            prTitle={prTitle}
-            selectedReviewers={selectedReviewers} reviewers={reviewers}
-            prResult={prResult}
-            settings={settings}
-            onStartAnother={startAnother}
-            onSettings={() => setSettingsMode("modal")}
+            result={result}
+            onStartAnother={() => { startAnother(); loadBranches(); }}
           />
         )}
       </div>
@@ -442,10 +434,7 @@ function App() {
               settings={settings}
               onConnected={(result) => {
                 setSettingsMode(null);
-                if (result === "save") {
-                  api("GET", "/api/settings").then(setSettings).catch(() => {});
-                  loadBranches();
-                }
+                if (result === "save") switchRepository();
               }}
             />
           </div>
@@ -463,7 +452,7 @@ function App() {
           onClick={() => setHelpOpen(false)}
         >
           <div onClick={(e) => e.stopPropagation()}>
-            <HelpScreen settings={settings} onClose={() => setHelpOpen(false)} />
+            <HelpScreen onClose={() => setHelpOpen(false)} />
           </div>
         </div>
       )}

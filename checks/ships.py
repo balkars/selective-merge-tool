@@ -7,9 +7,7 @@ changes made directly on the target they would undo.
 It only uses Git history, so it works for any language and any host. A change is a merged
 pull request, or a commit when there was none.
 
-Started by server.js with one JSON object on stdin:
-  {"repo": folder, "into": branch, "from": branch, "files": [path], "online": true}
-and used by gitcheck.py. Needs Python 3.9 or newer.
+Used by ask.py for the server and by gitcheck.py on the command line. Needs Python 3.9 or newer.
 """
 import hashlib
 import json
@@ -292,20 +290,3 @@ class Ships:
 
 def about(c):
     return {"id": c.id[:10], "number": c.number, "title": c.title, "who": c.who[:3], "when": c.when[:10]}
-
-
-def main():
-    ask, repo = json.loads(sys.stdin.buffer.read()), None
-    try:
-        repo = Repo(ask["repo"], online=ask.get("online", False))
-        answer = Ships(repo, ask["into"], ask["from"]).of(ask["files"])
-    except Problem as e:
-        sys.exit(str(e))
-    finally:
-        if repo:
-            repo.close()
-    sys.stdout.buffer.write(json.dumps(answer).encode())
-
-
-if __name__ == "__main__":
-    main()

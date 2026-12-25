@@ -1,4 +1,4 @@
-# Secrets — never commit credentials / PATs
+# Settings of this computer
 .env
 .env.*
 !.env.example
@@ -24,5 +24,5 @@ screenshots/
 # Python
 __pycache__/
 
-# History for the "what else would ship?" check
+# Copies of repositories that were opened by address
 .cache/

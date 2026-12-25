@@ -1,9 +1,15 @@
 // Starts other programs, and finds Python: for the server, and for `npm test` (node checks/python.js script.py ...)
 const { spawn } = require('child_process');
 
-function run(command, args, input, seconds, env = {}) {
+// These would point Git at another repository than the one it is asked about.
+const ELSEWHERE = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_PREFIX',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_SHALLOW_FILE'];
+const HERE = Object.fromEntries(Object.entries(process.env).filter(([k]) => !ELSEWHERE.includes(k)));
+
+/** What the program printed, as bytes. A failure carries everything it said in `said`. */
+function run(command, args, { input = [], seconds = 60, env = {}, said } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true, env: { ...process.env, ...env } });
+    const child = spawn(command, args, { windowsHide: true, env: { ...HERE, ...env } });
     const out = [], err = [];
     const timer = setTimeout(() => { child.kill(); reject(new Error(`it took longer than ${seconds} seconds`)); }, seconds * 1000);
     child.on('error', e => { clearTimeout(timer); reject(e); });
@@ -12,11 +18,12 @@ function run(command, args, input, seconds, env = {}) {
     child.stdin.on('error', () => {}); // it stopped early; its exit code says why
     child.on('close', code => {
       clearTimeout(timer);
-      if (code === 0) return resolve(Buffer.concat(out).toString('utf8'));
-      const last = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
-      reject(new Error(last || `it stopped with code ${code}`));
+      const words = Buffer.concat(err).toString('utf8').trim();
+      if (said) said(words);
+      if (code === 0) return resolve(Buffer.concat(out));
+      reject(Object.assign(new Error(words.split('\n').pop() || `it stopped with code ${code}`), { exit: code, said: words }));
     });
-    for (const part of input) child.stdin.write(part);
+    for (const part of [].concat(input)) child.stdin.write(part);
     child.stdin.end();
   });
 }
@@ -27,8 +34,8 @@ async function findPython() {
   if (python) return python;
   for (const candidate of [['python3'], ['python'], ['py', '-3']]) {
     const [command, ...args] = candidate;
-    const answer = await run(command, [...args, '-I', '-c', 'import sys; print(sys.version_info >= (3, 9))'], [], 10).catch(() => '');
-    if (answer.trim() === 'True') return (python = candidate);
+    const answer = await run(command, [...args, '-I', '-c', 'import sys; print(sys.version_info >= (3, 9))'], { seconds: 10 }).catch(() => '');
+    if (answer.toString().trim() === 'True') return (python = candidate);
   }
   throw new Error('it needs Python 3.9 or newer on this computer');
 }

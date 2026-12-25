@@ -7,7 +7,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // Runs the check when the screen opens and again whenever the selection changes.
 // state: { status: "checking" | "done" | "failed", result, error }
-function useForgottenFiles(source, target, files) {
+function useForgottenFiles(commits, files) {
   const [state, setState] = useFFState({ status: "checking" });
   const [attempt, setAttempt] = useFFState(0);
   const paths = files.map(f => f.path).sort();
@@ -16,11 +16,11 @@ function useForgottenFiles(source, target, files) {
   useFFEffect(() => {
     let current = true;
     setState({ status: "checking" });
-    window.api("POST", "/api/forgotten-files", { source, target, files: paths })
+    window.api("POST", "/api/forgotten-files", { source: commits.from, target: commits.into, files: paths })
       .then(result => current && setState({ status: "done", result }))
       .catch(err => current && setState({ status: "failed", error: err.message }));
     return () => { current = false; };
-  }, [source, target, key, attempt]);
+  }, [commits.from, commits.into, key, attempt]);
 
   return { ...state, retry: () => setAttempt(n => n + 1) };
 }
@@ -98,12 +98,12 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
 
       <div aria-live="polite" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {status === "checking" && (
-          <Fact>Checking that the selected files will work on {target}. The first check downloads the code, so it can take a minute.</Fact>
+          <Fact>Checking that the selected files will work on {target}. In a large repository this can take a minute.</Fact>
         )}
 
         {status === "failed" && (
           <Fact warn>
-            Couldn't check: {error}. You can still raise the PR.{" "}
+            Couldn't check: {error}. You can still push the branch.{" "}
             <button className="btn btn-sm" onClick={retry} style={{ marginLeft: 6 }}>Try again</button>
           </Fact>
         )}
@@ -172,7 +172,7 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
           <Fact warn>Couldn't understand <span className="mono">{r.unclear.slice(0, 3).join(", ")}</span>{r.unclear.length > 3 && ` and ${r.unclear.length - 3} more`}, so {r.unclear.length === 1 ? "it was" : "they were"} not checked.</Fact>
         )}
         {status === "done" && r.unread > 0 && (
-          <Fact warn>Azure DevOps didn't return {plural(r.unread, "file")}, so this may have missed something.</Fact>
+          <Fact warn>This clone doesn't have {plural(r.unread, "file")}, so this may have missed something. A full clone has them all.</Fact>
         )}
 
         {status === "done" && (

@@ -4,7 +4,7 @@
 const { useState: useWSState, useEffect: useWSEffect } = window.React;
 
 // Same life as useForgottenFiles: runs when the screen opens and whenever the selection changes.
-function useWhatShips(source, target, files) {
+function useWhatShips(commits, files) {
   const [state, setState] = useWSState({ status: "checking" });
   const [attempt, setAttempt] = useWSState(0);
   const paths = files.map(f => f.path).sort();
@@ -13,11 +13,11 @@ function useWhatShips(source, target, files) {
   useWSEffect(() => {
     let current = true;
     setState({ status: "checking" });
-    window.api("POST", "/api/what-ships", { source, target, files: paths })
+    window.api("POST", "/api/what-ships", { source: commits.from, target: commits.into, files: paths })
       .then(result => current && setState({ status: "done", result }))
       .catch(err => current && setState({ status: "failed", error: err.message }));
     return () => { current = false; };
-  }, [source, target, key, attempt]);
+  }, [commits.from, commits.into, key, attempt]);
 
   return { ...state, retry: () => setAttempt(n => n + 1) };
 }
@@ -103,12 +103,12 @@ function WhatShips({ check, source, target, onAdd, disabled }) {
 
       <div aria-live="polite" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {status === "checking" && (
-          <Fact>Reading the history of {source} and {target}. The first time takes longer, because it downloads the history.</Fact>
+          <Fact>Reading the history of {source} and {target}.</Fact>
         )}
 
         {status === "failed" && (
           <Fact warn>
-            Couldn't check: {error}. You can still raise the PR.{" "}
+            Couldn't check: {error}. You can still push the branch.{" "}
             <button className="btn btn-sm" onClick={retry} style={{ marginLeft: 6 }}>Try again</button>
           </Fact>
         )}

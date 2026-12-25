@@ -25,7 +25,7 @@ function BranchDropdown({ value, onSelect, branches, loading }) {
           <Icon.Branch size={14} />
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1, minWidth: 0 }}>
-          <div className="branch-name">{value}</div>
+          <div className="branch-name">{value || (loading ? "" : "Choose a branch")}</div>
           <div style={{ fontSize: 11, color: "var(--muted)", fontFamily: "var(--font-mono)" }}>
             {loading ? "Loading branches…" : (() => {
               const b = branches.find(x => x.name === value);
@@ -137,32 +137,21 @@ function CommitPreview({ branch, side }) {
   );
 }
 
-function RepoBadge({ label, repoSettings, crossRepo }) {
-  if (!repoSettings) return null;
-  const { project, repo } = repoSettings;
-  if (!project && !repo) return null;
+function RepoBadge({ repo }) {
+  if (!repo) return null;
   return (
-    <div style={{
-      marginTop: 6,
-      fontSize: 11,
-      color: crossRepo ? "var(--amber)" : "var(--muted)",
-      fontFamily: "var(--font-mono)",
-      display: "flex", alignItems: "center", gap: 5,
-    }}>
-      {crossRepo && <Icon.Info size={10} />}
-      <span>{project}/{repo}</span>
+    <div style={{ marginTop: 6, fontSize: 11, color: "var(--muted)", fontFamily: "var(--font-mono)", overflowWrap: "anywhere" }}>
+      {repo.name}{repo.host && ` · ${repo.host.title}`}
     </div>
   );
 }
 
-function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch, setWorkingBranch, sourceBranches, targetBranches, branchesLoading, onRefresh, onContinue, settings }) {
+function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch, setWorkingBranch, sourceBranches, targetBranches, branchesLoading, note, onRefresh, onContinue, settings }) {
   const tb = (targetBranches || []).find(b => b.name === target);
 
-  const srcSettings = settings?.source || {};
-  const tgtSettings = settings?.target || {};
-  const norm = s => (s || '').trim().toLowerCase();
-  const crossRepo = !!(srcSettings.repo && tgtSettings.repo &&
-    (norm(srcSettings.org) !== norm(tgtSettings.org) || norm(srcSettings.project) !== norm(tgtSettings.project) || norm(srcSettings.repo) !== norm(tgtSettings.repo)));
+  const from = settings?.source, into = settings?.target;
+  const crossRepo = !!(from && into && from.at !== into.at);
+  const same = !crossRepo && source && source === target;
 
   return (
     <div className="screen">
@@ -171,7 +160,7 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
           <h1>Select branches to merge</h1>
           <div className="sub">
             Source branch is read; target branch is the merge destination. A working branch is created
-            from the target tip — nothing touches <span className="mono">{target}</span> until the PR is approved.
+            from the target tip. Nothing touches {target ? <span className="mono">{target}</span> : "the target"} until your pull request is approved.
           </div>
         </div>
         <div className="actions">
@@ -198,7 +187,7 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                     branches={sourceBranches || []}
                     loading={branchesLoading}
                   />
-                  <RepoBadge repoSettings={srcSettings} crossRepo={crossRepo} />
+                  <RepoBadge repo={from} />
                   <CommitPreview branch={source} side="source" />
                 </div>
 
@@ -220,7 +209,7 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                     branches={targetBranches || []}
                     loading={branchesLoading}
                   />
-                  <RepoBadge repoSettings={tgtSettings} crossRepo={crossRepo} />
+                  <RepoBadge repo={into} />
                   <CommitPreview branch={target} side="target" />
                 </div>
               </div>
@@ -243,7 +232,7 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                 padding: "6px 10px", background: "var(--bg-2)", borderRadius: 6,
                 border: "1px solid var(--hairline)"
               }}>
-                branched from <span style={{ color: "var(--purple)" }}>{target}@{tb?.commit || "tip"}</span>
+                branched from <span style={{ color: "var(--purple)" }}>{target ? `${target}@${tb?.commit || "tip"}` : "the target"}</span>
               </div>
             </div>
           </div>
@@ -260,27 +249,28 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
               }}>
                 <li>Select folders to include</li>
                 <li>Review side-by-side diff</li>
-                <li>Create branch + push selected files</li>
-                <li>Open PR into <span className="mono" style={{ color: "var(--ink-2)" }}>{target}</span></li>
+                <li>Push the selected files as one new branch</li>
+                <li>Open the pull request{target && <> into <span className="mono" style={{ color: "var(--ink-2)" }}>{target}</span></>}</li>
               </ol>
             </div>
 
             <div>
               <div className="aside-head">
-                <Icon.Shield size={11} />
-                Live from Azure DevOps
+                <Icon.Branch size={11} />
+                Branches
               </div>
               <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.6 }}>
                 {branchesLoading ? (
                   <span style={{ color: "var(--amber)" }}>Loading branches…</span>
                 ) : (
                   <>
-                    <div style={{ color: "var(--green)" }}>
-                      {(sourceBranches || []).length} source branches
-                    </div>
-                    <div style={{ color: "var(--green)" }}>
-                      {(targetBranches || []).length} target branches
-                    </div>
+                    {crossRepo
+                      ? `${(sourceBranches || []).length} to merge from, ${(targetBranches || []).length} to merge into`
+                      : `${(targetBranches || []).length} in ${into ? into.name : "this repository"}`}
+                    {(sourceBranches || []).some(b => b.name.endsWith(" (local)")) && (
+                      <div>"(local)" means that this computer has commits the host doesn't.</div>
+                    )}
+                    {note && <div style={{ color: "var(--amber)", marginTop: 8 }}>{note}. Showing the branches as they were when this computer last fetched them.</div>}
                   </>
                 )}
               </div>
@@ -297,10 +287,10 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
                 lineHeight: 1.5,
               }}>
                 <div style={{ fontWeight: 600, marginBottom: 4, display: "flex", alignItems: "center", gap: 5 }}>
-                  <Icon.Info size={11} /> Cross-repo merge
+                  <Icon.Info size={11} /> Two repositories
                 </div>
                 <div style={{ color: "var(--muted)" }}>
-                  Source and target are in different repositories. Diff uses blob SHA comparison.
+                  The files come from {from.name} and the new branch goes to {into.name}.
                 </div>
               </div>
             )}
@@ -311,13 +301,17 @@ function BranchSetupScreen({ source, target, setSource, setTarget, workingBranch
       <div className="screen-footer">
         <div className="left">
           <div className="summary">
-            <span className="mono" style={{ color: "var(--blue)" }}>{source}</span>
-            <span style={{ margin: "0 6px", color: "var(--muted-2)" }}>→</span>
-            <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>
+            {same ? "Choose two different branches" : (
+              <>
+                <span className="mono" style={{ color: "var(--blue)" }}>{source}</span>
+                {source && target && <span style={{ margin: "0 6px", color: "var(--muted-2)" }}>→</span>}
+                <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>
+              </>
+            )}
           </div>
         </div>
         <div className="right">
-          <button className="btn btn-primary" onClick={onContinue} disabled={branchesLoading || !source || !target}>
+          <button className="btn btn-primary" onClick={onContinue} disabled={branchesLoading || !source || !target || same}>
             Choose folders
             <Icon.ArrowRight size={14} />
           </button>

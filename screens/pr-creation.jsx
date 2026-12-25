@@ -1,5 +1,5 @@
 // ============================================
-// Screen 5 — PR Creation (real API)
+// Screen 4 — Push the branch for the pull request
 // ============================================
 const { useState: usePRState, useMemo: usePRMemo } = window.React;
 
@@ -10,59 +10,39 @@ function backupStamp(d = new Date()) {
 }
 
 function PRCreationScreen({
-  source, target, workingBranch,
-  included, changedFiles, onAddFiles, reviewers,
-  selectedReviewers, setSelectedReviewers,
+  source, target, commits, workingBranch, setWorkingBranch, settings,
+  included, changedFiles, onAddFiles,
   prTitle, setPRTitle, prDesc, setPRDesc,
   backupEnabled, setBackupEnabled,
-  createPR, onCreated, onBack, showToast
+  publish, onPublished, onBack
 }) {
   const backupName = `backup/${target}_${backupStamp()}`;
+  const into = settings.target || {};
+  const where = into.host ? into.host.title : into.url || "this repository"; // where the branch goes
+  const onlyHere = !into.url;
+  const request = into.host ? into.host.request : "pull request";
   const includedFiles = changedFiles.filter(f => included.has(f.id));
   const totalAdd = includedFiles.reduce((s, f) => s + (f.add || 0), 0);
   const totalDel = includedFiles.reduce((s, f) => s + (f.del || 0), 0);
 
-  const ships = window.useWhatShips(source, target, includedFiles);
+  const ships = window.useWhatShips(commits, includedFiles);
   const undoes = ships.result ? ships.result.undoes.length : 0;
-  const forgotten = window.useForgottenFiles(source, target, includedFiles);
+  const forgotten = window.useForgottenFiles(commits, includedFiles);
   const missing = forgotten.result ? forgotten.result.files.length : 0;
   const cannotFix = forgotten.result ? forgotten.result.left.length : 0;
   const protectedFiles = includedFiles.filter(f => /^(deploy|infra|env|\.github)\//.test(f.path)).length;
 
   const [creating, setCreating] = usePRState(false);
-  const [phase, setPhase]       = usePRState(null); // branch|push|pr
-  const [phaseProgress, setPhaseProgress] = usePRState(0);
-
-  const toggleReviewer = (id) => {
-    setSelectedReviewers(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  };
+  const [failure, setFailure]   = usePRState("");
 
   const start = async () => {
     setCreating(true);
-    setPhase(backupEnabled ? "backup" : "branch");
-    setPhaseProgress(0);
-
-    // Animate phase transitions while real API call runs
-    const timers = [];
-    if (backupEnabled) timers.push(setTimeout(() => { setPhase("branch"); setPhaseProgress(20); }, 700));
-    timers.push(setTimeout(() => { setPhase("push"); setPhaseProgress(45); }, backupEnabled ? 1400 : 800));
-    timers.push(setTimeout(() => { setPhase("pr");   setPhaseProgress(70); }, backupEnabled ? 2600 : 2000));
-
+    setFailure("");
     try {
-      const result = await createPR();
-      timers.forEach(clearTimeout);
-      setPhase("pr");
-      setPhaseProgress(100);
-      setTimeout(() => onCreated(result), 400);
+      onPublished(await publish());
     } catch (err) {
-      timers.forEach(clearTimeout);
+      setFailure(err.message || "The branch could not be pushed");
       setCreating(false);
-      setPhase(null);
-      showToast && showToast(err.message || "Failed to create PR", "error");
     }
   };
 
@@ -71,11 +51,9 @@ function PRCreationScreen({
     backupEnabled
       ? { ok: true,   label: `${target} will be backed up to ${backupName}` }
       : { ok: "warn", label: `No backup — ${target} has no restore point if the merge goes wrong` },
-    { ok: true,   label: "Working branch name is unique" },
     protectedFiles
       ? { ok: "warn", label: `${protectedFiles} file${protectedFiles !== 1 ? "s" : ""} from a protected folder in selection` }
       : { ok: true,   label: "No protected folders in selection" },
-    { ok: true,   label: `All ${included.size} selected files exist on ${source}` },
     ...(undoes
       ? [{ ok: "warn", label: `Undoes ${undoes} change${undoes !== 1 ? "s" : ""} that only ${target} has — see the top of this page` }]
       : []),
@@ -90,17 +68,16 @@ function PRCreationScreen({
       : [])
   ], [included.size, includedFiles, protectedFiles, undoes, missing, cannotFix, backupEnabled, target, backupName]);
 
-  const displayedReviewers = reviewers || [];
-
   return (
     <div className="screen">
       <div className="screen-header">
         <div>
-          <h1>Create pull request</h1>
+          <h1>{onlyHere ? "Create the branch" : `Create the ${request}`}</h1>
           <div className="sub">
-            We'll create the working branch from <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>,
-            push the {included.size} selected file{included.size !== 1 ? "s" : ""} from <span className="mono" style={{ color: "var(--blue)" }}>{source}</span>,
-            then open the PR. Nothing touches <span className="mono" style={{ color: "var(--purple)" }}>{target}</span> until reviewers approve.
+            This makes a new branch from <span className="mono" style={{ color: "var(--purple)" }}>{target}</span> with
+            the {included.size} selected file{included.size !== 1 ? "s" : ""} from <span className="mono" style={{ color: "var(--blue)" }}>{source}</span>
+            {onlyHere ? ". " : <> and pushes it to {where}, where you open the {request}. </>}
+            Nothing touches <span className="mono" style={{ color: "var(--purple)" }}>{target}</span> itself.
           </div>
         </div>
       </div>
@@ -114,7 +91,7 @@ function PRCreationScreen({
             <div className="pr-form">
               <div className="field-group">
                 <label className="field-label">
-                  <Icon.GitPullRequest size={12} /> Pull request title
+                  <Icon.GitPullRequest size={12} /> Title
                 </label>
                 <input
                   className="pr-title-input"
@@ -127,7 +104,7 @@ function PRCreationScreen({
                 <label className="field-label">
                   <Icon.File size={12} /> Description
                   <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted)", fontWeight: 400 }}>
-                    Markdown · auto-filled with file list
+                    Saved as the commit message, which most hosts copy into the {request}
                   </span>
                 </label>
                 <textarea
@@ -144,9 +121,10 @@ function PRCreationScreen({
                 <div className="pr-branches">
                   <div className="pr-branch-pill">
                     <div className="ic"><Icon.Branch size={14} /></div>
-                    <div className="info">
-                      <div className="lbl">Source · new branch</div>
-                      <div className="nm">{workingBranch}</div>
+                    <div className="info" style={{ flex: 1 }}>
+                      <label className="lbl" htmlFor="new-branch">New branch</label>
+                      <input id="new-branch" className="branch-name-input" value={workingBranch} spellCheck={false}
+                        onChange={e => setWorkingBranch(e.target.value)} disabled={creating} />
                     </div>
                   </div>
                   <div className="arrow">
@@ -156,8 +134,7 @@ function PRCreationScreen({
                     <div className="ic"><Icon.Branch size={14} /></div>
                     <div className="info">
                       <div className="lbl" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        Target · locked
-                        <Icon.Lock size={9} />
+                        Goes into
                       </div>
                       <div className="nm">{target}</div>
                     </div>
@@ -182,7 +159,7 @@ function PRCreationScreen({
                   <div className={`tree-checkbox ${backupEnabled ? "checked" : ""}`} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, color: "var(--ink)", marginBottom: 2 }}>
-                      Back up <span className="mono" style={{ color: "var(--purple)" }}>{target}</span> before raising the PR
+                      Back up <span className="mono" style={{ color: "var(--purple)" }}>{target}</span> as well
                     </div>
                     <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                       {backupEnabled
@@ -193,34 +170,6 @@ function PRCreationScreen({
                 </div>
               </div>
 
-              {displayedReviewers.length > 0 && (
-                <div className="field-group">
-                  <label className="field-label">
-                    <Icon.Users size={12} /> Reviewers
-                    <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--muted)", fontWeight: 400 }}>
-                      Optional · {reviewers.length ? "fetched from team" : "using defaults"}
-                    </span>
-                  </label>
-                  <div className="reviewer-grid">
-                    {displayedReviewers.map(r => (
-                      <div
-                        key={r.id}
-                        className={`reviewer-card ${selectedReviewers.has(r.id) ? "selected" : ""}`}
-                        onClick={() => toggleReviewer(r.id)}
-                      >
-                        <div className="reviewer-avatar" style={{ background: r.color }}>
-                          {r.initials}
-                        </div>
-                        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-                          <div className="name">{r.name}</div>
-                          <div className="role">{r.role}</div>
-                        </div>
-                        <div className="check"><Icon.Check size={11} /></div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Pre-flight checks */}
@@ -249,31 +198,6 @@ function PRCreationScreen({
                 ))}
               </div>
             </div>
-
-            {/* Progress bar when creating */}
-            {creating && (
-              <div style={{
-                background: "var(--surface)",
-                border: "1px solid var(--hairline)",
-                borderRadius: "var(--r-md)",
-                padding: 16
-              }}>
-                <div style={{ height: 4, background: "var(--surface-3)", borderRadius: 99, overflow: "hidden", marginBottom: 12 }}>
-                  <div style={{
-                    height: "100%", background: "var(--blue)",
-                    width: phaseProgress + "%",
-                    transition: "width 0.4s ease",
-                    borderRadius: 99
-                  }} />
-                </div>
-                <div style={{ fontSize: 12, color: "var(--muted)", fontFamily: "var(--font-mono)" }}>
-                  {phase === "backup" && `Backing up ${target} to ${backupName}…`}
-                  {phase === "branch" && `Creating ${workingBranch} from ${target}…`}
-                  {phase === "push"   && `Pushing ${included.size} files to working branch…`}
-                  {phase === "pr"     && `Opening pull request into ${target}…`}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* RIGHT ASIDE */}
@@ -339,26 +263,15 @@ function PRCreationScreen({
                 <Icon.Info size={11} />
                 What runs
               </div>
-              <ol style={{ margin: 0, padding: "0 0 0 18px", fontSize: 12, color: "var(--muted)", lineHeight: 1.7 }}>
-                {backupEnabled && (
-                  <li>
-                    <span className="mono" style={{ color: "var(--ink-2)" }}>POST /refs</span>
-                    {" "}— back up to <span className="mono" style={{ color: "var(--purple)" }}>{backupName}</span>
-                  </li>
-                )}
-                <li>
-                  <span className="mono" style={{ color: "var(--ink-2)" }}>POST /refs</span>
-                  {" "}— create <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span>
-                </li>
-                <li>
-                  <span className="mono" style={{ color: "var(--ink-2)" }}>POST /pushes</span>
-                  {" "}— commit {included.size} files
-                </li>
-                <li>
-                  <span className="mono" style={{ color: "var(--ink-2)" }}>POST /pullrequests</span>
-                  {" "}— open PR into <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>
-                </li>
+              <ol style={{ margin: 0, padding: "0 0 0 18px", fontSize: 12, color: "var(--muted)", lineHeight: 1.7, overflowWrap: "anywhere" }}>
+                <li>One commit on top of <span className="mono" style={{ color: "var(--purple)" }}>{target}</span>, with the {included.size} selected file{included.size !== 1 ? "s" : ""}</li>
+                {backupEnabled && <li>New branch <span className="mono" style={{ color: "var(--ink-2)" }}>{backupName}</span></li>}
+                <li>New branch <span className="mono" style={{ color: "var(--blue)" }}>{workingBranch}</span></li>
+                {!onlyHere && <li><span className="mono" style={{ color: "var(--ink-2)" }}>git push</span> to {where}</li>}
               </ol>
+              <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.6, marginTop: 10 }}>
+                It never overwrites a branch, and it leaves your working folder as it is.
+              </div>
             </div>
           </div>
         </div>
@@ -366,18 +279,18 @@ function PRCreationScreen({
 
       <div className="screen-footer">
         <div className="left">
-          {!creating && (
+          {!creating && failure && (
+            <div role="alert" style={{ display: "flex", gap: 10, fontSize: 13, lineHeight: 1.5, color: "var(--ink)", maxWidth: 760, maxHeight: 120, overflowY: "auto", overflowWrap: "anywhere" }}>
+              <Icon.AlertTriangle size={15} style={{ color: "var(--red)", flexShrink: 0, marginTop: 2 }} />
+              {failure}
+            </div>
+          )}
+          {!creating && !failure && (
             <div className="summary">
               <strong>{included.size}</strong> files ·
               <span style={{ color: "var(--green)", marginLeft: 6 }}>+{totalAdd}</span>
               <span style={{ margin: "0 4px", color: "var(--muted-2)" }}>·</span>
               <span style={{ color: "var(--red)" }}>−{totalDel}</span>
-              {selectedReviewers.size > 0 && (
-                <>
-                  <span style={{ margin: "0 8px", color: "var(--muted-2)" }}>·</span>
-                  {selectedReviewers.size} reviewer{selectedReviewers.size !== 1 ? "s" : ""}
-                </>
-              )}
             </div>
           )}
           {creating && (
@@ -389,12 +302,7 @@ function PRCreationScreen({
                 animation: "pulse 1s ease-in-out infinite",
                 display: "inline-block"
               }} />
-              <span>
-                {phase === "backup" && `Backing up ${target}…`}
-                {phase === "branch" && `Creating ${workingBranch} from ${target}…`}
-                {phase === "push"   && `Pushing ${included.size} files to working branch…`}
-                {phase === "pr"     && `Opening pull request…`}
-              </span>
+              <span>{onlyHere ? "Creating the branch…" : `Pushing to ${where}…`}</span>
             </div>
           )}
         </div>
@@ -403,11 +311,11 @@ function PRCreationScreen({
             <Icon.ArrowLeft size={14} />
             Back
           </button>
-          <button className="btn btn-primary" onClick={start} disabled={creating || included.size === 0}>
-            {creating ? "Creating…" : (
+          <button className="btn btn-primary" onClick={start} disabled={creating || included.size === 0 || !workingBranch.trim()}>
+            {creating ? "Working…" : (
               <>
                 <Icon.GitPullRequest size={14} />
-                Create branch &amp; raise PR
+                {onlyHere ? "Create the branch" : "Push the branch"}
               </>
             )}
           </button>

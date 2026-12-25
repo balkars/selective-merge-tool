@@ -271,11 +271,12 @@ class Releases(unittest.TestCase):
 
     def test_as_the_server_starts_it(self):
         self.save("Très bien (#1)", {"café [1].cs": "1\n", "pay.cs": "x\n"})
-        ask = {"repo": self.folder.name, "into": "production", "from": "uat", "files": ["café [1].cs"]}
-        r = subprocess.run([sys.executable, "-I", ships.__file__], input=json.dumps(ask).encode(), capture_output=True)
+        script = os.path.join(os.path.dirname(os.path.abspath(ships.__file__)), "ask.py")
+        ask = {"check": "ships", "repo": self.folder.name, "into": "production", "from": "uat", "files": ["café [1].cs"]}
+        r = subprocess.run([sys.executable, "-I", script], input=json.dumps(ask).encode(), capture_output=True)
         a = json.loads(r.stdout)
         self.assertEqual([(c["title"], c["files"], c["missing"][0]["path"]) for c in a["changes"]], [("Très bien", ["café [1].cs"], "pay.cs")])
-        r = subprocess.run([sys.executable, "-I", ships.__file__], input=json.dumps({**ask, "from": "nowhere"}).encode(), capture_output=True)
+        r = subprocess.run([sys.executable, "-I", script], input=json.dumps({**ask, "from": "nowhere"}).encode(), capture_output=True)
         self.assertEqual((r.returncode, r.stderr.decode().strip()), (1, "there is no branch or commit called 'nowhere'"))
 
 
