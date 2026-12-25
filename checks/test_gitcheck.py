@@ -80,6 +80,52 @@ class OnARealRepository(unittest.TestCase):
             self.assertNotIn("Nothing breaks", said)
             self.assertEqual(len(os.listdir(os.path.join(folder, "objects", "pack"))), here)  # it downloaded nothing
 
+    def test_missing_files_on_any_side(self):
+        self.git("checkout", "-q", "-b", "hotfix", "release")
+        self.save("By hand", {"only_here.py": "x = 1\n"})
+        for ref, path in (("release:pay.py", "pay.py"), ("main:pay.py", "pay.py"), ("hotfix:only_here.py", "only_here.py")):
+            self.repo.missing, self.repo.texts = {self.git("rev-parse", ref)}, {}
+            self.assertEqual(self.check(result="hotfix")["unread"], [path], ref)
+            self.repo.missing = set()
+
+    def test_names_that_match_nothing(self):
+        with self.assertRaisesRegex(gitcheck.Problem, "'pya.py' is not on either branch"):
+            self.check(files=["pay.py", "pya.py"])
+        self.save("Same", {"same.txt": "1"})
+        self.git("checkout", "-q", "release")
+        self.save("Same", {"same.txt": "1"})
+        self.assertEqual(self.check(files=["pay.py", "same.txt"])["same"], ["same.txt"])
+
+    def test_migrations_are_mentioned(self):
+        self.save("Table", {"db/migrations/0002_tax.sql": "x"})
+        self.assertIn("1 new database migration on main not included: db/migrations/0002_tax.sql", self.run_command("--from", "main", "--files", "pay.py")[1])
+
+    def test_the_commit_that_brought_a_name(self):
+        self.save("Longer name", {"fee.py": "RATES = 1\n"})
+        self.save("The name itself", {"fee.py": "RATES = 1\nRATE = 2\n"})
+        self.save("Use it", {"use.py": "from fee import RATE\n"})
+        self.assertEqual(self.check(files=["use.py"])["files"][0]["commit"]["title"], "The name itself")
+
+    def test_merge_programs_are_not_started(self):
+        proof = os.path.join(self.folder.name, "ran").replace(os.sep, "/")
+        self.git("checkout", "-q", "release")
+        self.save("Rules", {".gitattributes": "*.py merge=mine\nlog.md merge=union\n", "log.md": "a\n"})
+        self.save("Theirs", {"pay.py": "def pay():\n    return 1\n\n\nend = 1\n", "log.md": "a\nb\n"})
+        self.git("config", "merge.mine.driver", f"echo x > '{proof}'")
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", "-b", "other", "release~1")
+        change = self.save("Mine", {"pay.py": "start = 1\n\n\ndef pay():\n    return 1\n", "log.md": "a\nc\n"})
+        a = self.check(commits=[change])
+        self.assertFalse(os.path.exists(proof))
+        self.assertEqual((a["conflicts"], a["checked"]), ([], 1))
+
+    def test_another_repository_in_the_environment(self):
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", other], check=True)
+            r = subprocess.run([sys.executable, gitcheck.__file__, "--repo", self.folder.name, "--into", "release", "--from", "main", "--files", "tax.py"],
+                               capture_output=True, text=True, env={**os.environ, "GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other})
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_from_a_subfolder(self):
         self.save("Move", {"app/[id]/view.py": "from app.data import rows\n", "app/data.py": "rows = 1\n"})
         repo = gitcheck.Repo(os.path.join(self.folder.name, "app"))
