@@ -25,6 +25,7 @@ function PRCreationScreen({
   const totalAdd = includedFiles.reduce((s, f) => s + (f.add || 0), 0);
   const totalDel = includedFiles.reduce((s, f) => s + (f.del || 0), 0);
 
+  const system = window.useSystemChange(commits, target, includedFiles);
   const ships = window.useWhatShips(commits, includedFiles);
   const undoes = ships.result ? ships.result.undoes.length : 0;
   const forgotten = window.useForgottenFiles(commits, includedFiles);
@@ -85,6 +86,7 @@ function PRCreationScreen({
       <div className="screen-body">
         <div className="pr-screen">
           <div className="pr-main">
+            <window.SystemChange check={system} source={source} target={target} disabled={creating} />
             <window.WhatShips check={ships} source={source} target={target} onAdd={onAddFiles} disabled={creating} />
             <window.ForgottenFiles check={forgotten} source={source} target={target} onAdd={onAddFiles} disabled={creating} />
 

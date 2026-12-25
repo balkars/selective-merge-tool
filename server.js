@@ -1,6 +1,8 @@
 require('dotenv').config();
 const express = require('express');
+const crypto  = require('crypto');
 const fs      = require('fs');
+const os      = require('os');
 const path    = require('path');
 const { run, findPython } = require('./checks/python');
 const repo = require('./repo');
@@ -105,9 +107,12 @@ function buildTree(names, title) {
 
 /** Answer with JSON, or with the reason why it didn't work. */
 const answer = (work, status = 500) => async (req, res) => {
+  const left = new AbortController(); // the page doesn't need the answer any more
+  res.on('close', () => { if (!res.writableEnded) left.abort(); });
   try {
-    res.json(await work(req));
+    res.json(await work(req, left.signal));
   } catch (err) {
+    if (left.signal.aborted) return;
     const message = repo.withoutSecrets(err.message || 'Something went wrong');
     console.error(`${req.method} ${req.path}: ${message}`);
     res.status(status).json({ error: message, inside: err.inside });
@@ -218,7 +223,7 @@ app.get('/api/file-diff', answer(async req => {
   };
 }));
 
-// ─── The two checks ───────────────────────────────────────────
+// ─── The checks ───────────────────────────────────────────────
 // Only advice: when one can't be worked out, the screen says so and the branch can still be pushed.
 
 const READS_CODE = /\.(pyi?|[cm]?[jt]s|[jt]sx|vue|svelte)$/i;
@@ -226,31 +231,90 @@ const READS_CONFIG = /(^|\/)((ts|js)config[^/]*\.json|package\.json|[^/]*Dockerf
 const NEVER_READS = /(^|\/)(node_modules|bower_components|dist|vendor|locales?|\.yarn)\/|\.min\.[cm]?js$|-lock\.ya?ml$/i;
 const readsFile = f => (READS_CODE.test(f) || READS_CONFIG.test(f)) && !NEVER_READS.test(f);
 
-async function check(name, { source, target, files = [] }, seconds) {
+/** Start one of the scripts in checks/ with JSON, and read its JSON answer. */
+async function python(script, ask, seconds, signal) {
   const [command, ...args] = await findPython();
+  return JSON.parse(await run(command, [...args, '-I', path.join(__dirname, 'checks', script)], { input: JSON.stringify(ask), seconds, signal, env: { GIT_TERMINAL_PROMPT: '0' } }));
+}
+
+/** The two commits, in one folder that Git can read. `needs` says which files must be there. */
+async function release({ source, target, files = [] }, needs) {
   const [s, t] = [await side('source'), await side('target')];
   const [from, into] = [await repo.commitOf(s, source), await repo.commitOf(t, target)];
-  if (name === 'forgotten') {
-    for (const [r, commit] of [[s, from], [t, into]]) { // a copy of an address may not have all the code yet
-      await repo.bring(r, commit, [...await repo.files(r, commit)].filter(([f, x]) => x.type === 'blob' && readsFile(f)).map(([, x]) => x.id));
-    }
+  for (const [r, commit] of needs ? [[s, from], [t, into]] : []) { // a copy of an address may not have all of them yet
+    await repo.bring(r, commit, [...await repo.files(r, commit)].filter(([f, x]) => x.type === 'blob' && needs(f)).map(([, x]) => x.id));
   }
   const { dir, online } = await repo.together(s, t);
-  const ask = { check: name, repo: dir, into, from, files, online: name === 'ships' && online };
-  return JSON.parse(await run(command, [...args, '-I', path.join(__dirname, 'checks', 'ask.py')], { input: JSON.stringify(ask), seconds, env: { GIT_TERMINAL_PROMPT: '0' } }));
+  return { s, t, online, ask: { repo: dir, into, from, files } };
 }
 
 // What else has to be in this release for its code to work?
 app.post('/api/forgotten-files', answer(async req => {
-  const result = await check('forgotten', req.body, 120);
+  const { ask } = await release(req.body, readsFile);
+  const result = await python('ask.py', { ...ask, check: 'forgotten' }, 120);
   return { ...result, files: result.files.map(f => ({ ...f, protected: isProtected(f.path) })) };
 }));
 
 // Which changes do these files carry, and what would they undo?
 app.post('/api/what-ships', answer(async req => {
-  const result = await check('ships', req.body, 180);
+  const { ask, online } = await release(req.body);
+  const result = await python('ask.py', { ...ask, check: 'ships', online }, 180);
   return { ...result, changes: result.changes.map(c => ({ ...c, missing: c.missing.map(f => ({ ...f, protected: isProtected(f.path) })) })) };
 }));
+
+// ─── Topdown ──────────────────────────────────────────────────
+// What the release changes in the system, and a map of it. topdown/ is a copy of https://github.com/balkars/skills, with a few changes that only this tool needs.
+
+const MAPS = path.join(__dirname, '.cache', 'maps');
+fs.rmSync(MAPS, { recursive: true, force: true }); // they hold source code, so none is kept longer than needed
+const maps = new Map(); // key → what to draw, once someone opens it
+
+const HEAVY = /\.(png|jpe?g|gif|webp|ico|psd|woff2?|ttf|otf|eot|mp[34]|mov|webm|wav|pdf|zip|gz|7z|rar|jar|dll|exe|so|dylib|bin|wasm|onnx|pt|parquet)$/i;
+
+/** Topdown reads a folder, so the release is written into a temporary one. It is removed however this ends. */
+async function topdown(ask, seconds, signal) {
+  const hold = fs.mkdtempSync(path.join(os.tmpdir(), 'release-'));
+  try {
+    return await python('system.py', { ...ask, hold }, seconds, signal);
+  } finally {
+    await fs.promises.rm(hold, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+  }
+}
+
+app.post('/api/system', answer(async (req, signal) => {
+  const { s, t, ask } = await release(req.body, f => !HEAVY.test(f));
+  const folders = [...new Set([t, s].filter(r => !r.copy).map(r => r.dir))];
+  const plan = folders.map(f => path.join(f, '.topdown', 'plan.json')).find(f => fs.existsSync(f)) || null;
+  const all = { ...ask, folders, plan, name: t.name.split('/').pop(), base: req.body.targetName };
+  const result = await topdown(all, 300, signal);
+  const key = crypto.createHash('sha256').update(JSON.stringify(all)).digest('hex').slice(0, 24);
+  if (maps.size > 30) maps.delete(maps.keys().next().value);
+  const lit = result.changes.filter(c => c.what === 'new' && ['connection', 'call'].includes(c.kind)).map(c => c.name);
+  maps.set(key, { ask: { ...all, lit } });
+  return { ...result, map: result.read ? `/map/${key}#changed` : null };
+}));
+
+const DRAWING = `<!DOCTYPE html><meta charset="utf-8"><title>Drawing the map</title>
+<body style="margin:0;height:100vh;display:grid;place-items:center;background:#000;color:#969daa;font:15px system-ui">Drawing the map. A large project can take a minute or two.
+<script>location.reload()</script>`; // the next request waits a few seconds again
+
+app.get('/map/:key', async (req, res) => {
+  const map = maps.get(req.params.key);
+  if (!map) return res.status(404).send('This map is no longer here. Open it again from the merge tool.');
+  const page = path.join(MAPS, `${req.params.key}.html`);
+  fs.mkdirSync(MAPS, { recursive: true });
+  map.drawn = map.drawn || topdown({ ...map.ask, page }, 600);
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const ready = await Promise.race([map.drawn.then(() => true), new Promise(done => setTimeout(done, 3000, false))]);
+    if (!ready) return res.send(DRAWING);
+    res.type('html').send(await fs.promises.readFile(page));
+  } catch (err) {
+    map.drawn = null;
+    console.error(`GET /map: ${err.message}`);
+    res.status(500).type('text').send(`Couldn't draw the map: ${err.message}`);
+  }
+});
 
 // ─── Push the branch ──────────────────────────────────────────
 

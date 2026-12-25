@@ -46,9 +46,9 @@ function hexAlpha(hex, alpha) {
 }
 
 // ─── Simple API client ────────────────────────────────────────
-async function api(method, url, body) {
+async function api(method, url, body, signal) {
   const opts = {
-    method,
+    method, signal,
     headers: { "Content-Type": "application/json" },
   };
   if (body) opts.body = JSON.stringify(body);

@@ -121,6 +121,26 @@ class Repo:
                 self.texts[blob] = data.decode("utf-8-sig", "replace") if len(data) <= forgotten.TOO_BIG else None
         return self.texts[blob]
 
+    def raw(self, ids):
+        """(blob id, its bytes) one after the other, with None for what this clone doesn't have."""
+        ids = list(ids)
+        if not ids:
+            return
+        with tempfile.TemporaryFile() as ask:  # a pipe could fill up while Git is waiting for us to read
+            ask.write("".join(i + "\n" for i in ids).encode())
+            ask.seek(0)
+            with subprocess.Popen(self._command("cat-file", "--batch"), stdin=ask, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.env) as git:
+                for i in ids:
+                    head = git.stdout.readline().split()
+                    if not head:
+                        return
+                    if head[-1] == b"missing":
+                        yield i, None
+                        continue
+                    data = git.stdout.read(int(head[2]))
+                    git.stdout.read(1)
+                    yield i, data
+
     def load(self, ids):
         """{path: text}, with None for what the check doesn't read."""
         return {p: self.read(b) if (CODE.search(p) or CONFIG.search(p)) and not NEVER.search(p) else None for p, b in ids.items()}

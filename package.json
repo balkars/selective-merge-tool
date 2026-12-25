@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node checks/python.js checks/test_forgotten.py checks/test_gitcheck.py checks/test_ships.py && node checks/test_repo.js"
+    "test": "node checks/python.js checks/test_forgotten.py checks/test_gitcheck.py checks/test_ships.py checks/test_system.py && node checks/test_repo.js"
   },
   "dependencies": {
     "dotenv": "^16.4.0",

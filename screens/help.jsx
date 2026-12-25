@@ -8,6 +8,7 @@ const HELP_SECTIONS = [
   { id: "run",       label: "Running the app" },
   { id: "connect",   label: "Choosing a repository" },
   { id: "workflow",  label: "The merge workflow" },
+  { id: "system",    label: "What changes in the system" },
   { id: "ships",     label: "What else would ship" },
   { id: "forgotten", label: "Forgotten files" },
   { id: "verify",    label: "Verifying changes" },
@@ -205,11 +206,27 @@ function HelpScreen({ onClose }) {
                 (incoming). Uncheck any file to leave it out of the PR.
               </Step>
               <Step n={4}>
-                <strong>Create PR</strong> — see what else would ship and whether a file was forgotten, then set
+                <strong>Create PR</strong> — see what changes in the system, what else would ship and whether a file was forgotten, then set
                 the title and description. The tool pushes the selected files as one commit on a new branch.
                 The last screen links to your host's page for a new pull request, with both branches filled in.
                 There you choose the reviewers.
               </Step>
+            </HelpSection>
+          </div>
+
+          <div id="help-system">
+            <HelpSection title="What this changes in the system">
+              <p style={{ margin: "0 0 10px" }}>
+                When you open <strong>Create PR</strong>, Topdown compares the target branch with and without your
+                files. It lists new connections between services, changed copies, CPUs and memory, new routes and
+                new tables, and what stays behind on the source branch.
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                <li><strong>See it on the map</strong> opens your whole system, with the changed services and the new connections in green. Click a building to look inside, or press <Kbd>W</Kbd> to see how it is deployed.</li>
+                <li>It reads Docker Compose, Kubernetes, Helm, Terraform and CloudFormation files, and the code of most languages.</li>
+                <li>Do you already have a Topdown plan in <span className="mono">.topdown/plan.json</span>? Then it uses your names and parts.</li>
+                <li>The map contains your code and stays on this computer. Real passwords from <span className="mono">.env</span> files are blanked.</li>
+              </ul>
             </HelpSection>
           </div>
 

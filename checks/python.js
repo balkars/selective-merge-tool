@@ -7,9 +7,9 @@ const ELSEWHERE = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE
 const HERE = Object.fromEntries(Object.entries(process.env).filter(([k]) => !ELSEWHERE.includes(k)));
 
 /** What the program printed, as bytes. A failure carries everything it said in `said`. */
-function run(command, args, { input = [], seconds = 60, env = {}, said } = {}) {
+function run(command, args, { input = [], seconds = 60, env = {}, said, signal } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true, env: { ...HERE, ...env } });
+    const child = spawn(command, args, { windowsHide: true, signal, env: { ...HERE, ...env } });
     const out = [], err = [];
     const timer = setTimeout(() => { child.kill(); reject(new Error(`it took longer than ${seconds} seconds`)); }, seconds * 1000);
     child.on('error', e => { clearTimeout(timer); reject(e); });
