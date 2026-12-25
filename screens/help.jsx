@@ -8,6 +8,7 @@ const HELP_SECTIONS = [
   { id: "run",       label: "Running the app" },
   { id: "connect",   label: "Connecting Azure DevOps" },
   { id: "workflow",  label: "The merge workflow" },
+  { id: "forgotten", label: "Forgotten files" },
   { id: "verify",    label: "Verifying changes" },
   { id: "notes",     label: "Notes & safety" },
 ];
@@ -214,10 +215,27 @@ function HelpScreen({ onClose, settings }) {
                 (incoming). Uncheck any file to leave it out of the PR.
               </Step>
               <Step n={4}>
-                <strong>Create PR</strong> — set the title, description, and reviewers. The tool
+                <strong>Create PR</strong> — see whether a file was forgotten, then set the title, description, and reviewers. The tool
                 creates the working branch off the target tip, pushes the selected files in a single
                 commit, and opens the Pull Request. A success screen links you to it.
               </Step>
+            </HelpSection>
+          </div>
+
+          <div id="help-forgotten">
+            <HelpSection title="Did you forget a file?">
+              <p style={{ margin: "0 0 10px" }}>
+                When you open <strong>Create PR</strong>, the tool checks that the files you picked
+                will work on the target branch. It lists files you left behind, with the line that
+                needs each one, and <strong>Add</strong> puts them in the PR. It also points out new
+                settings the code reads and new database migrations that aren't in the PR.
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                <li>It reads Python, JavaScript and TypeScript. Other files, such as C# and SQL, are listed as not checked.</li>
+                <li>It follows imports. It doesn't run the code or judge its logic, so still test the PR.</li>
+                <li>It only advises. You can raise the PR whatever it finds.</li>
+                <li>It needs Python 3.9 or newer on the computer that runs the tool. Without it, the panel says it couldn't check.</li>
+              </ul>
             </HelpSection>
           </div>
 
