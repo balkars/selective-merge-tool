@@ -10,11 +10,11 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: npm ci
@@ -28,6 +28,7 @@ jobs:
           foreach ($i in 1..60) { try { $page = Invoke-WebRequest http://localhost:3000/; break } catch { Start-Sleep 1 } }
           if ($page.StatusCode -ne 200) { exit 1 }
           git clone -q . ..\sample
+          git -C ..\sample switch -q -c work
           $body = @{ at = (Resolve-Path ..\sample).Path } | ConvertTo-Json
           $repo = Invoke-RestMethod http://localhost:3000/api/repo -Method Post -ContentType application/json -Body $body
           $repo
