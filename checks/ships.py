@@ -32,24 +32,30 @@ PULL_REQUESTS = [
 GITLAB = re.compile(r"^See merge request \S*!(\d+)", re.M)
 BRANCH = re.compile(r"^Merge (?:remote-tracking )?branch '(?:origin/)?([^']+)'( of )?")
 COPY_OF = re.compile(r"cherry[- ]picked from commit ([0-9a-f]{7,40})|backport(?: of)?(?: PR)? [#!](\d+)", re.I)
+REVERTS = re.compile(r"reverts commit ([0-9a-f]{7,40})|^Reverts \S*[#!](\d+)", re.I | re.M)
 SHARED_BRANCH = re.compile(r"^(main|master|trunk|dev|develop|development|integration|next|qa|test|testing|uat|stag(e|ing)|pre-?prod\w*|prod\w*|release\b.*)$", re.I)
 
 
 class Change:
-    def __init__(self, id, parents, when, who, message):
+    def __init__(self, id, parents, when, who, saved_by, message):
         self.id, self.parents, self.when, self.who = id, parents, when, [who]
         self.copy_of = {x or int(n) for x, n in COPY_OF.findall(message)}  # commit ids and pull request numbers
+        self.reverts = {x or int(n) for x, n in REVERTS.findall(message)}
         first, _, rest = message.partition("\n")
-        self.title, self.number, self.shared = first.strip(), None, False
+        self.title, self.number, self.shared, self.is_pull_request = first.strip(), None, False, False
         below = next((x.strip() for x in rest.split("\n") if x.strip()), "")
         for pattern, title_below in PULL_REQUESTS:
             m = pattern.match(self.title)
             if m:
                 self.number, self.title = int(m["n"]), title_below and below or m["t"]
+                self.shared = title_below and bool(SHARED_BRANCH.match(m["t"].split("/", 1)[-1]))
+                # "(#12)" at the end can also be a work item or an issue. GitHub signs its own merges.
+                self.is_pull_request = pattern is not PULL_REQUESTS[-1][0] or saved_by == "GitHub"
                 return
         gitlab, branch = GITLAB.search(rest), BRANCH.match(self.title)
         if gitlab:
             self.number, self.title = int(gitlab[1]), below if branch and not GITLAB.match(below) else self.title
+            self.is_pull_request, self.shared = True, bool(branch and SHARED_BRANCH.match(branch[1]))
         elif branch:
             # A pull, or a merge of a branch that many people share: not one change, but all that came with it.
             self.title, self.shared = branch[1], bool(branch[2] or SHARED_BRANCH.match(branch[1]))
@@ -60,11 +66,11 @@ class History:
 
     def __init__(self, repo, tip, other):
         self.repo, self.commits, self.events = repo, {}, {}
-        log = repo.text("log", "-z", "--no-notes", "--format=%H%x1f%P%x1f%cI%x1f%an%x1f%B", f"{other}..{tip}")
+        log = repo.text("log", "-z", "--no-notes", "--format=%H%x1f%P%x1f%cI%x1f%an%x1f%cn%x1f%B", f"{other}..{tip}")
         for entry in log.split("\0"):
             if entry.strip():
-                id, parents, when, who, message = entry.strip("\n").split("\x1f", 4)
-                self.commits[id] = Change(id, parents.split(), when, who, message)
+                id, parents, when, who, saved_by, message = entry.strip("\n").split("\x1f", 5)
+                self.commits[id] = Change(id, parents.split(), when, who, saved_by, message)
         # Oldest first: "by" one change, "open" and "close" a merge of many, or "back" when the other branch was merged in.
         self._seen, self._steps = set(), []
         self._walk(tip)
@@ -80,7 +86,7 @@ class History:
         for c in reversed(list(self._line(tip))):
             self._seen.add(c.id)
             came_with = list(self._line(c.parents[1])) if len(c.parents) > 1 else []
-            if came_with and (c.shared or any(x.number for x in came_with)):  # many changes: name each one
+            if came_with and (c.shared or any(x.is_pull_request for x in came_with)):  # many changes: name each one
                 self._steps.append(("open", c))
                 for p in c.parents[1:]:
                     self._walk(p)
@@ -167,7 +173,7 @@ class Ships:
         self._looked, self._patches = {}, {}
 
     def look(self, path):
-        """(changes that this file brings, changes on the target that it undoes), newest first."""
+        """(changes that this file brings, changes on the target that it undoes, is one fix on both in different words)"""
         if path not in self._looked:
             self.coming.load([path])
             self.own.load([path])
@@ -186,7 +192,15 @@ class Ships:
                     elif x[1] in known:
                         shared = x[1]
                         break
-            brings = []
+            elif own:  # production went back to an older version: this would bring back what was taken out
+                place = {}
+                for i, x in enumerate(coming):
+                    if x[0] == "is":
+                        place.setdefault(x[1], i)
+                last = next(x for x in own if x[0] == "by")
+                if last[3] == then and place.get(last[2], len(coming)) < place.get(then, 0):
+                    undoes.append(last)
+            brings, both = [], False
             if now != shared:
                 for x in coming:
                     if x[0] == "by":
@@ -196,10 +210,16 @@ class Ships:
             if undoes:  # leave out what was made on both branches
                 same = {self._patch(x) for x in undoes} & {self._patch(x) for x in brings} - {None}
                 copied = set().union(*(x[1].copy_of for x in undoes))
+                both = any(self._came_from_source(x[1]) for x in undoes)
                 undoes = [x for x in undoes if self._patch(x) not in same and not self._came_from_source(x[1])]
                 brings = [x for x in brings if self._patch(x) not in same and x[1].number not in copied
                           and not any(isinstance(i, str) and x[1].id.startswith(i) for i in copied)]
-            self._looked[path] = [x[1] for x in brings], [x[1] for x in undoes]
+            for x in list(brings):  # a change and its undoing say nothing together
+                for y in brings:
+                    if any(y[1].number == i if isinstance(i, int) else y[1].id.startswith(i) for i in x[1].reverts):
+                        brings = [z for z in brings if z is not x and z is not y]
+                        break
+            self._looked[path] = [x[1] for x in brings], [x[1] for x in undoes], both
         return self._looked[path]
 
     def _came_from_source(self, change):
@@ -209,7 +229,7 @@ class Ships:
     def _patch(self, event):
         """The lines that a change adds and removes in a file, as one short text."""
         key = event[2:]
-        if None in key or key not in self._patches and len(self._patches) > 500:
+        if None in key or key not in self._patches and len(self._patches) > 5000:
             return None
         if key not in self._patches:
             try:
@@ -227,29 +247,31 @@ class Ships:
         picked = sorted(p for p in set(picked) if self.differs(p))
         self.coming.load(picked)
         self.own.load(picked)
-        carried, undone, unexplained = {}, {}, []
+        carried, undone, unexplained, twice = {}, {}, [], []
         for p in picked:
-            brings, undoes = self.look(p)
+            brings, undoes, both = self.look(p)
             for c in brings:
                 carried.setdefault(c, []).append(p)
             for c in undoes:
                 undone.setdefault(c, []).append(p)
-            if not brings and not undoes:
+            if both:
+                twice.append(p)
+            elif not brings and not undoes:
                 unexplained.append(p)
         whole = self.coming.files(carried)
         others = {p for files in whole.values() for p in files if self.differs(p)}.difference(picked)
         self.coming.load(others)
         self.own.load(others)
         changes = []
-        for c, inside in carried.items():
+        newest = lambda found: sorted(found.items(), key=lambda x: x[0].when, reverse=True)
+        for c, inside in newest(carried):
             rest = sorted(p for p in whole.get(c.id, ()) if p in others and c in self.look(p)[0])
             changes.append({**about(c), "files": inside, "missing": [{
                 "path": p, "change": "del" if p not in self.source_ids else "add" if p not in self.target_ids else "mod",
             } for p in rest]})
-        changes.sort(key=lambda c: c["when"], reverse=True)
         changes.sort(key=lambda c: (not c["missing"], -len(c["files"])))
-        undo = sorted(({**about(c), "files": inside} for c, inside in undone.items()), key=lambda c: c["when"], reverse=True)
-        return {"files": len(picked), "changes": changes, "undoes": undo, "unexplained": unexplained,
+        undo = [{**about(c), "files": inside} for c, inside in newest(undone)]
+        return {"files": len(picked), "changes": changes, "undoes": undo, "twice": twice, "unexplained": unexplained,
                 "shallow": self.repo.text("rev-parse", "--is-shallow-repository").strip() == "true"}
 
 

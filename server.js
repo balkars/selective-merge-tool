@@ -362,7 +362,7 @@ function findWhatShips(source, target, picked) {
       });
     const branches = { source, target };
     const key = [name, source, target].join('\n');
-    if (!(Date.now() - historyRead.get(key) < 60000)) { // adding a file and checking again shouldn't fetch again
+    if (!(Date.now() - historyRead.get(key) < 60000 && fs.existsSync(path.join(folder, 'HEAD')))) { // adding a file and checking again shouldn't fetch again
       fs.mkdirSync(folder, { recursive: true });
       await git(30, 'init', '--quiet', '--bare');
       for (const side of ['source', 'target']) {

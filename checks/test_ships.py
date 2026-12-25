@@ -23,14 +23,14 @@ class Releases(unittest.TestCase):
     def tearDown(self):
         self.folder.cleanup()
 
-    def git(self, *args, who="Asha"):
+    def git(self, *args, who="Asha", saved_by=None):
         self.clock += 60
         env = {**os.environ, **{f"GIT_{x}_{k}": v for x in ("AUTHOR", "COMMITTER") for k, v in
-                                (("NAME", who), ("EMAIL", "t@example.com"), ("DATE", f"{self.clock} +0000"))}}
+                                (("NAME", saved_by if saved_by and x == "COMMITTER" else who), ("EMAIL", "t@example.com"), ("DATE", f"{self.clock} +0000"))}}
         me = ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
         return subprocess.run(["git", *me, "-C", self.folder.name, *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
 
-    def save(self, title, files, who="Asha"):
+    def save(self, title, files, who="Asha", saved_by=None):
         for name, text in files.items():
             path = os.path.join(self.folder.name, name)
             if text is None:
@@ -40,7 +40,7 @@ class Releases(unittest.TestCase):
             with open(path, "w", newline="\n") as f:
                 f.write(text)
         self.git("add", "-A")
-        self.git("commit", "-q", "--allow-empty", "-m", title, who=who)
+        self.git("commit", "-q", "--allow-empty", "-m", title, who=who, saved_by=saved_by)
         return self.git("rev-parse", "HEAD")
 
     def release(self, *files):
@@ -102,7 +102,42 @@ class Releases(unittest.TestCase):
             self.git("checkout", "-q", "production")
             self.save(message, {"pay.cs": "a\n\n\nb\n\n\nfixed for " + str(len(message)) + "\n"})
             self.git("checkout", "-q", "uat")
-            self.assertEqual(self.ask("pay.cs")["undoes"], [])
+            a = self.ask("pay.cs")
+            self.assertEqual((a["undoes"], a["twice"], a["unexplained"]), ([], ["pay.cs"], []))
+
+    def test_production_was_rolled_back(self):
+        self.save("One (#1)", {"pay.cs": "1\n"})
+        self.release("pay.cs")
+        self.save("Two (#2)", {"pay.cs": "2\n"})
+        self.release("pay.cs")
+        self.git("checkout", "-q", "production")
+        self.save("Roll back Two", {"pay.cs": "1\n"}, who="Mei")
+        self.git("checkout", "-q", "uat")
+        self.save("Three (#3)", {"pay.cs": "3\n"})
+        a = self.ask("pay.cs")
+        self.assertEqual(([c["title"] for c in a["changes"]], [c["title"] for c in a["undoes"]]), (["Three", "Two"], ["Roll back Two"]))
+        self.release("pay.cs")
+        self.save("Four (#4)", {"pay.cs": "4\n"})
+        self.assertEqual(self.ask("pay.cs")["undoes"], [])  # it has moved on since
+
+    def test_a_change_that_was_taken_back(self):
+        one = self.save("One (#1)", {"pay.cs": "A\n\n\nb\n\n\nc\n", "ui.js": "2\n"})
+        self.save("Two (#2)", {"pay.cs": "A\n\n\nB\n\n\nc\n"})
+        self.git("revert", "--no-edit", one)
+        self.save("Three (#3)", {"pay.cs": "a\n\n\nB\n\n\nC\n"})
+        self.assertEqual(self.titles("pay.cs"), [("Three", 1, 0), ("Two", 1, 0)])
+
+    def test_work_items_do_not_split_a_change(self):
+        self.merge("feature/x", "Merged PR 60: Refund button", [("Start (#4512)", {"pay.cs": "1\n"}), ("Finish (#4513)", {"ui.js": "2\n"})])
+        self.assertEqual(self.titles("pay.cs"), [("Refund button", 1, 1)])
+
+    def test_pull_requests_that_github_squashed(self):
+        self.git("checkout", "-q", "-b", "next-week")
+        for n, name in ((1, "pay.cs"), (2, "ui.js")):
+            self.save(f"Change {n} (#{n})", {name: "x\n"}, saved_by="GitHub")
+        self.git("checkout", "-q", "uat")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #9 from team/next-week\n\nRelease", "next-week")
+        self.assertEqual(self.titles("pay.cs", "ui.js"), [("Change 2", 1, 0), ("Change 1", 1, 0)])
 
     def merge(self, branch, message, files_by_commit, who="Ravi"):
         self.git("checkout", "-q", "-b", branch)
@@ -124,10 +159,10 @@ class Releases(unittest.TestCase):
             self.assertEqual((c["number"], c["title"], c["who"], len(c["missing"])), (n, title, ["Ravi"], 1), message)
 
     def test_a_shared_branch_is_not_one_change(self):
-        self.merge("dev", "Merge branch 'dev' into uat", [("One (#1)", {"pay.cs": "1\n", "ui.js": "2\n"}), ("Two (#2)", {"pay.cs": "2\n"})])
+        self.merge("dev", "Merge branch 'dev' into uat", [("Merged PR 1: One", {"pay.cs": "1\n", "ui.js": "2\n"}), ("Merged PR 2: Two", {"pay.cs": "2\n"})])
         self.assertEqual(self.titles("pay.cs"), [("One", 1, 1), ("Two", 1, 0)])
         self.git("checkout", "-q", "dev")
-        self.save("Three (#3)", {"pay.cs": "3\n"})
+        self.save("Merged PR 3: Three", {"pay.cs": "3\n"})
         self.git("checkout", "-q", "uat")
         self.git("merge", "-q", "--no-ff", "-m", "Merged PR 50: Weekly update", "dev")
         self.assertEqual(self.titles("pay.cs"), [("One", 1, 1), ("Three", 1, 0), ("Two", 1, 0)])

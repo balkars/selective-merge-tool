@@ -141,6 +141,14 @@ function WhatShips({ check, source, target, onAdd, disabled }) {
           </>
         )}
 
+        {status === "done" && r.twice.length > 0 && (
+          <Fact>
+            Both branches have the same fix, written differently, in <span className="mono">{r.twice.slice(0, 3).join(", ")}</span>
+            {r.twice.length > 3 && ` and ${r.twice.length - 3} more`}. The version from {source} would replace the one on {target}.
+          </Fact>
+        )}
+        {status === "done" && r.shallow && <Fact warn>The history is incomplete, so this may have missed something.</Fact>}
+
         {status === "done" && r.unexplained.length > 0 && (
           <Fact>
             The history doesn't explain why {plural(r.unexplained.length, "file")} differ{r.unexplained.length === 1 ? "s" : ""}:{" "}
