@@ -185,4 +185,4 @@ function ForgottenFiles({ check, source, target, onAdd, disabled }) {
   );
 }
 
-Object.assign(window, { useForgottenFiles, ForgottenFiles });
+Object.assign(window, { useForgottenFiles, ForgottenFiles, Fact, plural });

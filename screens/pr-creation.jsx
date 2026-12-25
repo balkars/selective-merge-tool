@@ -22,6 +22,8 @@ function PRCreationScreen({
   const totalAdd = includedFiles.reduce((s, f) => s + (f.add || 0), 0);
   const totalDel = includedFiles.reduce((s, f) => s + (f.del || 0), 0);
 
+  const ships = window.useWhatShips(source, target, includedFiles);
+  const undoes = ships.result ? ships.result.undoes.length : 0;
   const forgotten = window.useForgottenFiles(source, target, includedFiles);
   const missing = forgotten.result ? forgotten.result.files.length : 0;
   const cannotFix = forgotten.result ? forgotten.result.left.length : 0;
@@ -74,6 +76,9 @@ function PRCreationScreen({
       ? { ok: "warn", label: `${protectedFiles} file${protectedFiles !== 1 ? "s" : ""} from a protected folder in selection` }
       : { ok: true,   label: "No protected folders in selection" },
     { ok: true,   label: `All ${included.size} selected files exist on ${source}` },
+    ...(undoes
+      ? [{ ok: "warn", label: `Undoes ${undoes} change${undoes !== 1 ? "s" : ""} that only ${target} has — see the top of this page` }]
+      : []),
     ...(missing
       ? [{ ok: "warn", label: `${missing} file${missing !== 1 ? "s" : ""} may be forgotten — see the top of this page` }]
       : []),
@@ -83,7 +88,7 @@ function PRCreationScreen({
     ...(includedFiles.some(f => f.path.includes("package.json"))
       ? [{ ok: "warn", label: "package.json modified — review lockfile changes before merging" }]
       : [])
-  ], [included.size, includedFiles, protectedFiles, missing, cannotFix, backupEnabled, target, backupName]);
+  ], [included.size, includedFiles, protectedFiles, undoes, missing, cannotFix, backupEnabled, target, backupName]);
 
   const displayedReviewers = reviewers || [];
 
@@ -103,6 +108,7 @@ function PRCreationScreen({
       <div className="screen-body">
         <div className="pr-screen">
           <div className="pr-main">
+            <window.WhatShips check={ships} source={source} target={target} onAdd={onAddFiles} disabled={creating} />
             <window.ForgottenFiles check={forgotten} source={source} target={target} onAdd={onAddFiles} disabled={creating} />
 
             <div className="pr-form">

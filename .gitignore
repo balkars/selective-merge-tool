@@ -23,3 +23,6 @@ screenshots/
 
 # Python
 __pycache__/
+
+# History for the "what else would ship?" check
+.cache/

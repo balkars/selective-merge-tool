@@ -1,9 +1,9 @@
-// Starts Python: for the server, and for `npm test` (node checks/python.js script.py ...)
+// Starts other programs, and finds Python: for the server, and for `npm test` (node checks/python.js script.py ...)
 const { spawn } = require('child_process');
 
-function run(command, args, input, seconds) {
+function run(command, args, input, seconds, env = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, env: { ...process.env, ...env } });
     const out = [], err = [];
     const timer = setTimeout(() => { child.kill(); reject(new Error(`it took longer than ${seconds} seconds`)); }, seconds * 1000);
     child.on('error', e => { clearTimeout(timer); reject(e); });

@@ -1,0 +1,274 @@
+"""What else would ship?
+
+A file taken from another branch brings every change in it, not only yours. For the picked
+files this lists the changes they carry, which of those are only partly included, and which
+changes made directly on the target they would undo.
+
+It only uses Git history, so it works for any language and any host. A change is a merged
+pull request, or a commit when there was none.
+
+Started by server.js with one JSON object on stdin:
+  {"repo": folder, "into": branch, "from": branch, "files": [path], "online": true}
+and used by gitcheck.py. Needs Python 3.9 or newer.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gitrepo import Problem, Repo  # noqa: E402
+
+NOTHING = "0" * 40
+# How each host writes a merged pull request: (pattern on the first line, does the title come from the next line)
+PULL_REQUESTS = [
+    (re.compile(r"^Merge pull request #(?P<n>\d+) from (?P<t>\S+)"), True),                # GitHub
+    (re.compile(r"^Merged PR (?P<n>\d+): (?P<t>.*)"), False),                              # Azure DevOps
+    (re.compile(r"^Merged in (?P<t>\S+) \(pull request #(?P<n>\d+)\)"), True),             # Bitbucket
+    (re.compile(r"^Pull request #(?P<n>\d+): (?P<t>.*)"), False),                          # Bitbucket Data Center
+    (re.compile(r"^(?P<t>.*\S)\s+\([#!](?P<n>\d+)\)$"), False),                            # squashed, GitHub and GitLab
+]
+GITLAB = re.compile(r"^See merge request \S*!(\d+)", re.M)
+BRANCH = re.compile(r"^Merge (?:remote-tracking )?branch '(?:origin/)?([^']+)'( of )?")
+COPY_OF = re.compile(r"cherry[- ]picked from commit ([0-9a-f]{7,40})|backport(?: of)?(?: PR)? [#!](\d+)", re.I)
+SHARED_BRANCH = re.compile(r"^(main|master|trunk|dev|develop|development|integration|next|qa|test|testing|uat|stag(e|ing)|pre-?prod\w*|prod\w*|release\b.*)$", re.I)
+
+
+class Change:
+    def __init__(self, id, parents, when, who, message):
+        self.id, self.parents, self.when, self.who = id, parents, when, [who]
+        self.copy_of = {x or int(n) for x, n in COPY_OF.findall(message)}  # commit ids and pull request numbers
+        first, _, rest = message.partition("\n")
+        self.title, self.number, self.shared = first.strip(), None, False
+        below = next((x.strip() for x in rest.split("\n") if x.strip()), "")
+        for pattern, title_below in PULL_REQUESTS:
+            m = pattern.match(self.title)
+            if m:
+                self.number, self.title = int(m["n"]), title_below and below or m["t"]
+                return
+        gitlab, branch = GITLAB.search(rest), BRANCH.match(self.title)
+        if gitlab:
+            self.number, self.title = int(gitlab[1]), below if branch and not GITLAB.match(below) else self.title
+        elif branch:
+            # A pull, or a merge of a branch that many people share: not one change, but all that came with it.
+            self.title, self.shared = branch[1], bool(branch[2] or SHARED_BRANCH.match(branch[1]))
+
+
+class History:
+    """What happened on one branch and not on the other."""
+
+    def __init__(self, repo, tip, other):
+        self.repo, self.commits, self.events = repo, {}, {}
+        log = repo.text("log", "-z", "--no-notes", "--format=%H%x1f%P%x1f%cI%x1f%an%x1f%B", f"{other}..{tip}")
+        for entry in log.split("\0"):
+            if entry.strip():
+                id, parents, when, who, message = entry.strip("\n").split("\x1f", 4)
+                self.commits[id] = Change(id, parents.split(), when, who, message)
+        # Oldest first: "by" one change, "open" and "close" a merge of many, or "back" when the other branch was merged in.
+        self._seen, self._steps = set(), []
+        self._walk(tip)
+        self.changes = [c for step, c in self._steps if step == "by"]
+
+    def _line(self, tip):
+        """The commits made on this branch itself, newest first."""
+        while tip in self.commits and tip not in self._seen:
+            yield self.commits[tip]
+            tip = (self.commits[tip].parents or [None])[0]
+
+    def _walk(self, tip):
+        for c in reversed(list(self._line(tip))):
+            self._seen.add(c.id)
+            came_with = list(self._line(c.parents[1])) if len(c.parents) > 1 else []
+            if came_with and (c.shared or any(x.number for x in came_with)):  # many changes: name each one
+                self._steps.append(("open", c))
+                for p in c.parents[1:]:
+                    self._walk(p)
+                self._steps.append(("close", c))
+                continue
+            if len(c.parents) > 1 and not any(p in self.commits for p in c.parents[1:]):  # nothing that the other branch lacks
+                self._steps.append(("back", c))
+                continue
+            if came_with:  # one change, made in several commits
+                self._gather(c)
+                if len(came_with) == 1 and not c.number:
+                    c.title = came_with[0].title
+            self._steps.append(("by", c))
+
+    def _gather(self, change):
+        """Who made the commits that this merge brought, and what they were copied from."""
+        who, todo = {}, change.parents[1:]
+        while todo:
+            c = self.commits.get(todo.pop())
+            if c and c.id not in self._seen:
+                self._seen.add(c.id)
+                todo += c.parents
+                change.copy_of |= c.copy_of
+                if len(c.parents) < 2:
+                    who[c.who[0]] = who.get(c.who[0], 0) + 1
+        change.who = sorted(who, key=lambda w: -who[w]) or change.who
+
+    def files(self, changes, paths=()):
+        """{commit id: {path: (blob before, blob after)}}. A merge is compared with the branch it went into."""
+        ask = "".join(" ".join([c.id, *c.parents[:1]]) + "\n" for c in changes)
+        limit = ["--", *paths] if paths and sum(map(len, paths)) < 20000 else []  # Windows allows about 32,000
+        out, here = {}, None
+        parts = iter(self.repo.git("diff-tree", "--stdin", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--root", *limit, input=ask.encode()).split(b"\0"))
+        for part in parts:
+            part = part.strip(b"\n")
+            if part[:1] != b":":
+                if part:
+                    here = out.setdefault(part.decode().split()[0], {})
+                continue
+            _, new_mode, old, new, _ = part[1:].decode().split()
+            path = next(parts).decode("utf-8", "surrogateescape")
+            if old != new and new_mode != "160000":  # not a change of rights, not a submodule
+                here[path] = tuple(None if b == NOTHING else b for b in (old, new))
+        return out
+
+    def load(self, paths):
+        """Work out the events of these files, oldest first:
+        ("is", blob id or None)       the file at that moment
+        ("in", blob id or None)       the same, but inside a merged branch, which may have started from an older copy
+        ("by", Change, before, after) what changed it"""
+        paths = [p for p in paths if p not in self.events]
+        if not paths:
+            return
+        files = self.files([c for step, c in self._steps if step != "open"], paths)
+        for p in paths:
+            self.events[p] = []
+        opened, counts = [], set(paths)  # inside a merge, only the files that the merge itself changed count
+        for step, c in self._steps:
+            if step == "close":
+                counts, known = opened.pop()
+            touched = [(p, *b) for p, b in files.get(c.id, {}).items() if p in counts]
+            if step == "open":
+                opened.append((counts, {p: len(self.events[p]) + 1 for p, *_ in touched}))
+                counts = {p for p, *_ in touched}
+            state = "in" if len(opened) > (step == "open") else "is"
+            for p, old, new in touched:
+                e = self.events[p]
+                if step != "close":
+                    e.append((state, old))
+                # Whatever a merge of many changes did that none of them explains is its own work.
+                if step == "by" or step == "close" and not any(x[0] == "by" for x in e[known[p]:]):
+                    e.append(("by", c, old, new))
+                if step != "open":
+                    e.append((state, new))
+
+
+class Ships:
+    def __init__(self, repo, into, source):
+        self.repo = repo
+        into, source = repo.commit(into), repo.commit(source)
+        self.target_ids, self.source_ids = repo.files(into), repo.files(source)
+        self.coming, self.own = History(repo, source, into), History(repo, into, source)
+        self._numbers = {c.number for c in self.coming.commits.values()} - {None}
+        self._looked, self._patches = {}, {}
+
+    def look(self, path):
+        """(changes that this file brings, changes on the target that it undoes), newest first."""
+        if path not in self._looked:
+            self.coming.load([path])
+            self.own.load([path])
+            now, then = self.source_ids.get(path), self.target_ids.get(path)
+            coming, own = self.coming.events[path][::-1], self.own.events[path][::-1]
+            main = {x[1] for x in coming if x[0] == "is"} | {now}
+            known = main | {x[1] for x in coming if x[0] == "in"}
+            undoes, shared = [], then  # shared: the last version that both branches had
+            if not own and then not in main:
+                shared = "none"  # the target never touched it, so everything since the branches split is new
+            elif then not in known:
+                shared = "none"
+                for x in own:
+                    if x[0] == "by":
+                        undoes.append(x)
+                    elif x[1] in known:
+                        shared = x[1]
+                        break
+            brings = []
+            if now != shared:
+                for x in coming:
+                    if x[0] == "by":
+                        brings.append(x)
+                    elif x[1] == shared and (x[0] == "is" or shared not in main):
+                        break
+            if undoes:  # leave out what was made on both branches
+                same = {self._patch(x) for x in undoes} & {self._patch(x) for x in brings} - {None}
+                copied = set().union(*(x[1].copy_of for x in undoes))
+                undoes = [x for x in undoes if self._patch(x) not in same and not self._came_from_source(x[1])]
+                brings = [x for x in brings if self._patch(x) not in same and x[1].number not in copied
+                          and not any(isinstance(i, str) and x[1].id.startswith(i) for i in copied)]
+            self._looked[path] = [x[1] for x in brings], [x[1] for x in undoes]
+        return self._looked[path]
+
+    def _came_from_source(self, change):
+        return any(i in self._numbers if isinstance(i, int) else any(c.startswith(i) for c in self.coming.commits)
+                   for i in change.copy_of)
+
+    def _patch(self, event):
+        """The lines that a change adds and removes in a file, as one short text."""
+        key = event[2:]
+        if None in key or key not in self._patches and len(self._patches) > 500:
+            return None
+        if key not in self._patches:
+            try:
+                diff = self.repo.git("diff", "-U0", "--no-ext-diff", "--no-textconv", *key).split(b"\n")
+                lines = [x.rstrip() for x in diff if x[:1] in (b"+", b"-") and x[:4] not in (b"+++ ", b"--- ")]
+                self._patches[key] = hashlib.sha1(b"\n".join(lines)).hexdigest() if lines else None
+            except Problem:
+                self._patches[key] = None
+        return self._patches[key]
+
+    def differs(self, path):
+        return self.source_ids.get(path) != self.target_ids.get(path)
+
+    def of(self, picked):
+        picked = sorted(p for p in set(picked) if self.differs(p))
+        self.coming.load(picked)
+        self.own.load(picked)
+        carried, undone, unexplained = {}, {}, []
+        for p in picked:
+            brings, undoes = self.look(p)
+            for c in brings:
+                carried.setdefault(c, []).append(p)
+            for c in undoes:
+                undone.setdefault(c, []).append(p)
+            if not brings and not undoes:
+                unexplained.append(p)
+        whole = self.coming.files(carried)
+        others = {p for files in whole.values() for p in files if self.differs(p)}.difference(picked)
+        self.coming.load(others)
+        self.own.load(others)
+        changes = []
+        for c, inside in carried.items():
+            rest = sorted(p for p in whole.get(c.id, ()) if p in others and c in self.look(p)[0])
+            changes.append({**about(c), "files": inside, "missing": [{
+                "path": p, "change": "del" if p not in self.source_ids else "add" if p not in self.target_ids else "mod",
+            } for p in rest]})
+        changes.sort(key=lambda c: c["when"], reverse=True)
+        changes.sort(key=lambda c: (not c["missing"], -len(c["files"])))
+        undo = sorted(({**about(c), "files": inside} for c, inside in undone.items()), key=lambda c: c["when"], reverse=True)
+        return {"files": len(picked), "changes": changes, "undoes": undo, "unexplained": unexplained,
+                "shallow": self.repo.text("rev-parse", "--is-shallow-repository").strip() == "true"}
+
+
+def about(c):
+    return {"id": c.id[:10], "number": c.number, "title": c.title, "who": c.who[:3], "when": c.when[:10]}
+
+
+def main():
+    ask, repo = json.loads(sys.stdin.buffer.read()), None
+    try:
+        repo = Repo(ask["repo"], online=ask.get("online", False))
+        answer = Ships(repo, ask["into"], ask["from"]).of(ask["files"])
+    except Problem as e:
+        sys.exit(str(e))
+    finally:
+        if repo:
+            repo.close()
+    sys.stdout.buffer.write(json.dumps(answer).encode())
+
+
+if __name__ == "__main__":
+    main()

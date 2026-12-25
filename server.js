@@ -22,7 +22,7 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use(express.static(__dirname));
+app.use(express.static(__dirname, { dotfiles: 'ignore' })); // without this, files inside .git and .cache are served
 
 // ─── Env helpers ──────────────────────────────────────────────
 function getSettings() {
@@ -320,6 +320,66 @@ async function findForgottenFiles(source, target, picked) {
     unread: result.unread.length,
     files: result.files.map(f => ({ ...f, protected: PROTECTED.has(f.path.split('/')[0]) })),
   };
+}
+
+// ─── What else would ship? ────────────────────────────────────
+// checks/ships.py reads Git history. That works the same for every Git host, so this keeps a
+// local copy of the history of the two branches: commits and file names, not the code.
+// Only the address and the sign-in below are Azure's.
+const HISTORY = path.join(__dirname, '.cache', 'history');
+
+function gitRemote({ org, project, repo, pat }) {
+  return {
+    url: `https://dev.azure.com/${parseOrgName(org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}`,
+    header: `Authorization: Basic ${Buffer.from(`:${pat}`).toString('base64')}`,
+  };
+}
+
+let historyQueue = Promise.resolve(); // one at a time, because they share the copy
+const historyRead = new Map();        // branch pair → when it was last fetched
+
+function findWhatShips(source, target, picked) {
+  const answer = historyQueue.then(async () => {
+    const [command, ...args] = await findPython();
+    const settings = getSettings();
+    const remotes = { source: gitRemote(settings.source), target: gitRemote(settings.target) };
+
+    // The token goes to Git in its environment, so it is never on disk or in a command line.
+    const headers = [...new Map(Object.values(remotes).map(r => [`http.${r.url}.extraHeader`, r.header]))];
+    const env = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_CONFIG_COUNT: String(headers.length + 1),
+      GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
+    headers.forEach(([key, value], i) => { env[`GIT_CONFIG_KEY_${i + 1}`] = key; env[`GIT_CONFIG_VALUE_${i + 1}`] = value; });
+
+    const name = crypto.createHash('sha1').update(remotes.source.url + '\n' + remotes.target.url).digest('hex').slice(0, 12);
+    const folder = path.join(HISTORY, name);
+    const git = (seconds, ...a) => run('git', ['-C', folder, ...a], [], seconds, env)
+      .catch(e => {
+        if (e.code === 'ENOENT') throw new Error('it needs Git on this computer');
+        if (/could not read Username|Authentication failed|returned error: 40[13]/.test(e.message)) {
+          throw new Error('Azure DevOps refused the sign-in. Check that the token is valid and can read code');
+        }
+        throw e;
+      });
+    const branches = { source, target };
+    const key = [name, source, target].join('\n');
+    if (!(Date.now() - historyRead.get(key) < 60000)) { // adding a file and checking again shouldn't fetch again
+      fs.mkdirSync(folder, { recursive: true });
+      await git(30, 'init', '--quiet', '--bare');
+      for (const side of ['source', 'target']) {
+        await git(30, 'config', `remote.${side}.url`, remotes[side].url);
+        await git(900, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', side, `+refs/heads/${branches[side]}:refs/${side}/${branches[side]}`);
+      }
+      historyRead.set(key, Date.now());
+    }
+
+    const ask = { repo: folder, into: `refs/target/${target}`, from: `refs/source/${source}`, files: picked, online: true };
+    const script = path.join(__dirname, 'checks', 'ships.py');
+    const result = JSON.parse(await run(command, [...args, '-I', script], [JSON.stringify(ask)], 180, env));
+    const flag = f => ({ ...f, protected: PROTECTED.has(f.path.split('/')[0]) });
+    return { ...result, changes: result.changes.map(c => ({ ...c, missing: c.missing.map(flag) })) };
+  });
+  historyQueue = answer.catch(() => {});
+  return answer;
 }
 
 function computeDiff(oldText, newText) {
@@ -846,6 +906,17 @@ app.post('/api/forgotten-files', async (req, res) => {
   } catch (err) {
     console.error('POST /api/forgotten-files:', err.response?.status || '', err.message);
     res.status(500).json({ error: err.response ? mapAdoAuthError(err) : err.message });
+  }
+});
+
+// POST /api/what-ships — which changes do these files carry, and what would they undo? Only advice too.
+app.post('/api/what-ships', async (req, res) => {
+  const { source, target, files = [] } = req.body;
+  try {
+    res.json(await findWhatShips(source, target, files));
+  } catch (err) {
+    console.error('POST /api/what-ships:', err.message);
+    res.status(500).json({ error: err.message });
   }
 });
 

@@ -1,4 +1,4 @@
-"""Reads a Git repository without changing it and without the network."""
+"""Reads a Git repository without changing it. It stays off the network, unless it is told to be online."""
 import os
 import re
 import subprocess
@@ -24,10 +24,14 @@ class Problem(Exception):
 
 
 class Repo:
-    def __init__(self, path="."):
+    def __init__(self, path=".", online=False):
         self.path, self.env, self._options, self._reader = path, OFFLINE, PLAIN, None
         self.texts = {}       # blob id -> text, or None when it is too big or not here
         self.missing = set()  # blobs that a partial clone doesn't have
+        self._scratch = None
+        if online:  # our own copy, which may download the few files it needs
+            self.env = os.environ
+            return
         # A partial clone downloads what it lacks. Before Git 2.45 the only way to stop that is per remote.
         remotes = self.text("config", "--get-regexp", r"^remote\..*\.promisor$", ok=(0, 1)).splitlines()
         self._options = PLAIN + [x for r in remotes for x in ("-c", r.rsplit(" ", 1)[0] + "=false")]
@@ -42,7 +46,8 @@ class Repo:
 
     def close(self):
         self._stop_reading()
-        self._scratch.cleanup()
+        if self._scratch:
+            self._scratch.cleanup()
 
     def _stop_reading(self):
         if self._reader:
@@ -57,9 +62,9 @@ class Repo:
     def _command(self, *args):
         return ["git", "--literal-pathspecs", *self._options, "-C", self.path, *args]
 
-    def git(self, *args, ok=(0,)):
+    def git(self, *args, ok=(0,), input=None):
         try:
-            r = subprocess.run(self._command(*args), capture_output=True, env=self.env)
+            r = subprocess.run(self._command(*args), capture_output=True, env=self.env, input=input)
         except FileNotFoundError:
             raise Problem("Git is not installed, or not on the PATH")
         if r.returncode not in ok:

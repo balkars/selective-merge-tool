@@ -8,6 +8,7 @@ const HELP_SECTIONS = [
   { id: "run",       label: "Running the app" },
   { id: "connect",   label: "Connecting Azure DevOps" },
   { id: "workflow",  label: "The merge workflow" },
+  { id: "ships",     label: "What else would ship" },
   { id: "forgotten", label: "Forgotten files" },
   { id: "verify",    label: "Verifying changes" },
   { id: "notes",     label: "Notes & safety" },
@@ -215,10 +216,27 @@ function HelpScreen({ onClose, settings }) {
                 (incoming). Uncheck any file to leave it out of the PR.
               </Step>
               <Step n={4}>
-                <strong>Create PR</strong> — see whether a file was forgotten, then set the title, description, and reviewers. The tool
+                <strong>Create PR</strong> — see what else would ship and whether a file was forgotten, then set the title, description, and reviewers. The tool
                 creates the working branch off the target tip, pushes the selected files in a single
                 commit, and opens the Pull Request. A success screen links you to it.
               </Step>
+            </HelpSection>
+          </div>
+
+          <div id="help-ships">
+            <HelpSection title="What else would ship?">
+              <p style={{ margin: "0 0 10px" }}>
+                A file is released whole, with every change in it. When you open <strong>Create PR</strong>,
+                the tool reads the Git history and lists the changes your files carry, who made them, and
+                which are only partly in the PR. It warns you when the PR would undo a change that only the
+                target branch has.
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                <li>It works for every language, because it reads history and not code.</li>
+                <li>"1 of 4 files" means that the rest of that change stays behind. Open it to see which files, and add them if they are yours.</li>
+                <li>It only advises. You can raise the PR whatever it finds.</li>
+                <li>It needs Git 2.31 and Python 3.9 or newer on the computer that runs the tool. It keeps a copy of the history, not the code, in the <code>.cache</code> folder.</li>
+              </ul>
             </HelpSection>
           </div>
 

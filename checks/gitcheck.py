@@ -11,6 +11,7 @@ Then say what is released: --files (files or folders, taken whole from --from), 
 (as if you cherry-picked them, in this order), or --result (a branch that already has them).
 
 It lists what would break, the files that repair it, and the commits that brought them in.
+For --files it also lists every change those files carry, and the changes on --into they undo.
 It reads the repository and changes nothing: no checkout, no commit, no network.
 
 A merge commit in --commits counts as everything it merged, like `git cherry-pick -m 1`.
@@ -27,6 +28,7 @@ import sys
 
 import forgotten
 from gitrepo import Problem, Repo
+from ships import Ships
 
 def choose(repo, names, target_ids, source_ids):
     """The files that are in these files and folders and differ between the branches.
@@ -50,7 +52,8 @@ def check(repo, into, source, result=None, files=(), commits=()):
     target_ids, source_ids, conflicts = repo.files(into), repo.files(source), []
     c = forgotten.Check(repo.load(target_ids), repo.load(source_ids), target_ids, source_ids)
     if files:
-        c.take(choose(repo, files, target_ids, source_ids))
+        picked = choose(repo, files, target_ids, source_ids)
+        c.take(picked)
     else:
         if commits:
             tree, conflicts = repo.cherry_pick(into, [repo.commit(x) for x in commits])
@@ -59,6 +62,7 @@ def check(repo, into, source, result=None, files=(), commits=()):
         ids = repo.files(tree)
         c.use({**repo.load(ids), **{f: None for _, stuck in conflicts for f in stuck if f in ids}}, ids)
     answer = forgotten.run(c)
+    answer["ships"] = Ships(repo, into, source).of(picked) if files else None
     answer["unread"] = sorted(p for p, b in {**target_ids, **source_ids}.items() if b in repo.missing)
     answer["conflicts"] = [{"commit": x[:8], "files": f} for x, f in conflicts]
     for f in answer["files"][:30]:
@@ -70,6 +74,20 @@ def check(repo, into, source, result=None, files=(), commits=()):
 
 def say(a, into, source):
     many = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
+    name = lambda c: f"{c['title'][:80]}{' (#%d)' % c['number'] if c['number'] else ''}, {', '.join(c['who'])}, {c['when']}"
+    if a["ships"]:
+        s = a["ships"]
+        for c in s["undoes"]:
+            print(f"! Undoes a change that only {into} has: {name(c)}, in {', '.join(c['files'][:3])}")
+        print(f"{many(s['files'], 'file')} would ship {many(len(s['changes']), 'change')}:")
+        for c in s["changes"][:30]:
+            total = len(c["files"]) + len(c["missing"])
+            print(f"  {name(c)}: " + (f"only {len(c['files'])} of its {total} files" if c["missing"] else "complete"))
+        if len(s["changes"]) > 30:
+            print(f"  and {len(s['changes']) - 30} more")
+        if s["unexplained"]:
+            print(f"  The history doesn't explain why these differ: {', '.join(s['unexplained'][:3])}")
+        print()
     for x in a["conflicts"]:
         print(f"! Cherry-picking {x['commit']} conflicts in {', '.join(x['files'][:4])}. Those files can't be judged until the conflict is solved.")
     if a["unread"]:

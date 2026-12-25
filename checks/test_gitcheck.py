@@ -108,6 +108,8 @@ class OnARealRepository(unittest.TestCase):
         code, said = run("--from", "main", "--files", "pay.py")
         self.assertEqual(code, 1)
         self.assertIn("RATE is used in pay.py:1", said)
+        self.assertIn("1 file would ship 2 changes:", said)
+        self.assertIn("Change the same line, t, 20", said)
         self.assertEqual(run("--from", "main", "--commits", self.tax)[0], 0)
         self.assertEqual(run("--from", "nowhere", "--files", "x"), (2, "Couldn't check: there is no branch or commit called 'nowhere'\n"))
 
