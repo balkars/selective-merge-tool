@@ -691,7 +691,8 @@ app.post('/api/create-pr', async (req, res) => {
 
 // ─── Start ─────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+// Only this computer may connect: the server acts with your Azure DevOps token
+app.listen(PORT, '127.0.0.1', () => {
   const s = getSettings();
   console.log(`\n  Selective Merge Tool  http://localhost:${PORT}`);
   if (!s.org || !s.pat) {
