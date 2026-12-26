@@ -176,6 +176,11 @@ function computeDiff(oldText, newText) {
 
 // ─── Routes ───────────────────────────────────────────────────
 
+// GET /api/health — is the server up, and which version is it
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, version: require('./package.json').version });
+});
+
 // GET /api/settings
 app.get('/api/settings', (_req, res) => {
   const s = getSettings();

@@ -51,6 +51,12 @@ Branches  →  Folders  →  Diff  →  Create PR  →  Success
 
 ---
 
+## Health check
+
+`GET /api/health` answers `{ "ok": true, "version": "1.0.0" }` while the server is running.
+
+---
+
 ## Tech stack
 
 | Layer    | What                                                                 |
