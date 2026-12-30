@@ -31,7 +31,13 @@ function getSettings() {
   };
 }
 
-function saveSettings({ org, project, repo, pat }) {
+function saveSettings(input) {
+  // A line break in a value would add extra variables to .env
+  const clean = v => String(v ?? '').replace(/[\r\n]+/g, '').trim();
+  const org     = clean(input.org);
+  const project = clean(input.project);
+  const repo    = clean(input.repo);
+  const pat     = clean(input.pat);
   const envPath = path.join(__dirname, '.env');
   let existing = {};
   try {
